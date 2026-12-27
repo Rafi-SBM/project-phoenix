@@ -28,8 +28,7 @@ jobs:
 
       - name: Unit tests (no external infrastructure)
         run: pytest tests/test_parametrized_*.py -q
-        # Integration tests under tests/ require a live Postgres/Redis/Ollama
-        # stack; they are exercised by the docker-smoke job below instead.
+        # the integration tests need live postgres/redis/ollama; docker-smoke covers runtime
 
   auth-tests:
     name: Backend · auth tests (Postgres)

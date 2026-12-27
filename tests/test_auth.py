@@ -1,9 +1,7 @@
-"""Authentication & authorization tests against the real FastAPI app.
+"""Auth tests against the real app.
 
-These exercise the actual endpoints in backend/main.py with auth enforcement
-ON. They start the app via TestClient, which runs the startup lifecycle and
-therefore needs a reachable PostgreSQL (provided by docker-compose locally or a
-Postgres service in CI) — hence the `database` marker.
+TestClient runs the app's startup, which needs a Postgres, so these are
+marked `database` (docker-compose locally, a pg service in CI).
 """
 import importlib
 import os
@@ -18,7 +16,6 @@ pytestmark = pytest.mark.database
 
 @pytest.fixture(scope="module")
 def client():
-    """A TestClient for the app with authentication enforced."""
     os.environ["REQUIRE_AUTH"] = "true"
     from fastapi.testclient import TestClient
     import main as main_module
@@ -91,7 +88,7 @@ def test_authorized_read(client):
 
 
 def test_authorized_mutation_passes_authz(client):
-    # Admin has DELETE; the endpoint must not reject on auth grounds (401/403).
+    # admin has DELETE, so this shouldn't be blocked on auth (401/403)
     resp = client.delete("/memory/does-not-exist", headers=_auth_header(client))
     assert resp.status_code not in (401, 403)
 
@@ -107,5 +104,5 @@ def test_refresh_and_revoke(client):
 
     assert client.get("/agents", headers=new_headers).status_code == 200
     assert client.request("DELETE", "/auth/revoke", headers=new_headers).status_code == 200
-    # After revocation the token must no longer be accepted.
+    # token shouldn't work after revoke
     assert client.get("/agents", headers=new_headers).status_code == 401

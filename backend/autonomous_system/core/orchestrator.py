@@ -68,8 +68,7 @@ class CoreOrchestrator:
         self.message_bus = MessageBus()
         self.state_manager = StateManager()
         self.agent_registry = AgentRegistry()
-        # Register the built-in agent types so agents can actually be created
-        # through the API / orchestrator (the registry starts empty).
+        # registry starts empty, so register the built-in agent types here
         for _type_name, _agent_cls in (
             ("supervisor", SupervisorAgent),
             ("worker", WorkerAgent),
@@ -99,8 +98,7 @@ class CoreOrchestrator:
         self.system_initialized = False
         self.startup_time = None
         self.system_id = None
-        # In-memory log of self-correction records, keyed by correction id.
-        # Populated by record_correction() as the system applies corrections.
+        # correction records keyed by id, filled in by record_correction()
         self.corrections: Dict[str, Dict[str, Any]] = {}
     
     async def initialize(self) -> bool:
@@ -115,17 +113,14 @@ class CoreOrchestrator:
             await self.db_manager.connect()
             await self.db_manager.migrate()
             
-            # Initialize default admin user. Credentials come from the
-            # environment so production can set a real password; the defaults
-            # are for local development only.
+            # admin creds from env; defaults are for local dev only
             import os
             admin_username = os.getenv("ADMIN_USERNAME", "admin")
             admin_password = os.getenv("ADMIN_PASSWORD", "admin_password")
             admin_email = os.getenv("ADMIN_EMAIL", "admin@autonomous-system.local")
             if admin_password == "admin_password":
                 self.logger.warning(
-                    "Using the default admin password. Set ADMIN_PASSWORD in the "
-                    "environment before any non-local deployment."
+                    "Default admin password in use. Set ADMIN_PASSWORD before going live."
                 )
             self.logger.info("Setting up default admin user...")
             admin_id = self.auth_manager.register_user(

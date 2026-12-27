@@ -283,10 +283,8 @@ class PostgreSQLDatabase:
         import psycopg2
         import psycopg2.extras
 
-        # Connection settings are resolved from the environment first so the
-        # same image works locally and in containers/production:
-        #   1. DATABASE_URL (a full libpq/SQLAlchemy URL) wins if set.
-        #   2. Otherwise discrete POSTGRES_* vars, falling back to the args.
+        # DATABASE_URL wins if set, otherwise fall back to POSTGRES_* / the args.
+        # lets the same image run locally and in a container.
         self.dsn = os.environ.get("DATABASE_URL")
         self.dbname = os.environ.get("POSTGRES_DB", dbname)
         self.user = os.environ.get("POSTGRES_USER", user or os.environ.get("USER"))
@@ -301,7 +299,7 @@ class PostgreSQLDatabase:
         """Connect to PostgreSQL database"""
         try:
             if self.dsn:
-                # psycopg2 understands the postgresql:// URL form directly.
+                # psycopg2 takes the postgresql:// url as-is
                 self.connection = self.psycopg2.connect(self.dsn)
             else:
                 self.connection = self.psycopg2.connect(
@@ -344,9 +342,7 @@ class PostgreSQLDatabase:
         """Run database migrations"""
         cursor = self.connection.cursor()
 
-        # Ensure the schema exists before creating tables in it. A fresh
-        # database (e.g. a brand-new container) has no 'autonomous_system'
-        # schema yet.
+        # a fresh db has no autonomous_system schema yet, so make it first
         cursor.execute('CREATE SCHEMA IF NOT EXISTS autonomous_system;')
 
         # Create tables if they don't exist

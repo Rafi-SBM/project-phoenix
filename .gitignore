@@ -59,7 +59,7 @@ logs/
 *.swp
 *.swo
 Thumbs.db
-# Stray screenshots committed at the repo root (real image assets live under frontend/ and are tracked)
+# stray screenshots at the repo root (real assets live under frontend/)
 /Screenshot*.png
 /*.png
 
@@ -88,10 +88,7 @@ API_QUICK_REFERENCE.md
 all_explanation.md
 .task11_manifest.txt
 .structure
-# Old root-level backend entry points (replaced by backend/) — anchored so they
-# do NOT match the real backend/main.py or backend/config.py.
-# NOTE: /pytest.ini is intentionally NOT ignored — the root pytest.ini is the
-# canonical test configuration and must be tracked.
+# old root entrypoints (now under backend/). anchored so they don't catch backend/main.py
 /main.py
 /config.py
 

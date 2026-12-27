@@ -1,9 +1,5 @@
-# Project Phoenix — local/production-like stack.
-#
-# Services reflect what the code actually uses: the FastAPI backend and a
-# PostgreSQL database (the intended primary datastore). MongoDB, Redis,
-# pgAdmin and Prometheus from the old compose were removed because nothing in
-# backend/ imports or connects to them; add them back when the code does.
+# Phoenix stack: FastAPI backend + Postgres.
+# dropped mongo/redis/pgadmin/prometheus from the old file, nothing used them.
 
 services:
   postgres:
@@ -28,9 +24,9 @@ services:
       dockerfile: Dockerfile
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-phoenix}:${POSTGRES_PASSWORD:-phoenix}@postgres:5432/${POSTGRES_DB:-phoenix}
-      # A stable signing key is required; override in real deployments.
+      # override in real deployments
       SECRET_KEY: ${SECRET_KEY:-dev-only-change-me}
-      # The LLM layer calls Ollama on the host; degrades gracefully if absent.
+      # LLM calls Ollama on the host; fine if it's not running
       OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
     ports:

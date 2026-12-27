@@ -1,5 +1,4 @@
-# Project Phoenix — backend image (canonical).
-# Multi-stage: build deps into a venv, then copy into a slim runtime.
+# Phoenix backend image. Build deps once, copy the venv into a slim runtime.
 
 # ---- builder ----
 FROM python:3.11-slim AS builder
@@ -7,7 +6,7 @@ FROM python:3.11-slim AS builder
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /app
 
-# Build deps for psycopg2 etc.
+# psycopg2 needs these to build
 RUN apt-get update && apt-get install -y --no-install-recommends \
         gcc libpq-dev \
     && rm -rf /var/lib/apt/lists/*
@@ -25,12 +24,12 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/opt/venv/bin:$PATH"
 
-# Runtime lib for psycopg2 + curl for the healthcheck
+# libpq5 for psycopg2 at runtime, curl for the healthcheck
 RUN apt-get update && apt-get install -y --no-install-recommends \
         libpq5 curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Non-root user
+# don't run as root
 RUN useradd --create-home --uid 1000 phoenix
 WORKDIR /app
 

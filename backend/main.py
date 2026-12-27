@@ -68,10 +68,8 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# --- CORS ---
-# Origins come from the CORS_ORIGINS env var (comma-separated). Defaults to the
-# local Vite dev server. We intentionally do NOT use "*" together with
-# credentials: that combination is rejected by browsers and is unsafe.
+# CORS origins from env (comma separated), default to the vite dev server.
+# don't use "*" with credentials, browsers reject it anyway.
 _cors_origins = [
     o.strip()
     for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
@@ -88,19 +86,14 @@ app.add_middleware(
 
 # --- Dependency Injection ---
 
-# Authentication enforcement. Enabled by default; set REQUIRE_AUTH=false ONLY
-# for local development or tests that don't exercise authorization.
+# on by default. set REQUIRE_AUTH=false for local dev only.
 AUTH_ENABLED = os.getenv("REQUIRE_AUTH", "true").strip().lower() not in (
     "0", "false", "no", "off",
 )
 
 
 async def get_token(authorization: str = Header(None)) -> str:
-    """Extract and verify the bearer token, returning it when valid.
-
-    Raises 401 when the token is missing, malformed, or not valid/expired.
-    When REQUIRE_AUTH is disabled, authentication is bypassed entirely.
-    """
+    """Pull the bearer token off the header and check it. 401 if it's bad."""
     if not AUTH_ENABLED:
         if authorization:
             parts = authorization.split()
@@ -134,10 +127,7 @@ async def get_token(authorization: str = Header(None)) -> str:
 
 
 def require(permission: PermissionLevel):
-    """Dependency factory: require a valid token with a specific permission.
-
-    Returns the validated token so handlers can still identify the caller.
-    """
+    """Dependency: valid token that also has the given permission."""
     async def _dependency(token: str = Depends(get_token)) -> str:
         if AUTH_ENABLED and not get_orchestrator().verify_user_permission(token, permission):
             raise HTTPException(status_code=403, detail="Insufficient permissions")
@@ -262,7 +252,6 @@ async def execute_task(
 # --- Memory Management Endpoints ---
 
 class MemoryCreate(BaseModel):
-    """Request body for storing a memory."""
     content: Dict
     memory_type: str
     agent_id: Optional[str] = None
@@ -291,8 +280,7 @@ async def store_memory(
     return {"memory_id": memory_id, "status": "stored"}
 
 
-# NOTE: the static /memory/search route must be declared BEFORE the dynamic
-# /memory/{memory_id} route, otherwise "search" is captured as a memory id.
+# keep /memory/search above /memory/{memory_id} or "search" gets read as an id
 @app.get("/memory/search")
 async def search_memories(
     query: str = None,
@@ -412,7 +400,6 @@ async def get_events(
 # --- Message Passing Endpoints ---
 
 class MessageCreate(BaseModel):
-    """Request body for sending a message between agents."""
     sender_id: str
     receiver_id: str
     message_type: str

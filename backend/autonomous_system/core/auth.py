@@ -99,11 +99,8 @@ class AuthenticationManager:
     """Manages user authentication and token generation"""
     
     def __init__(self, secret_key: str = None, token_expiration_hours: int = 24):
-        # Resolve the JWT signing key in priority order: explicit argument,
-        # then environment (PHOENIX_SECRET_KEY / SECRET_KEY), then a random
-        # fallback. A stable key from the environment is REQUIRED in
-        # production — the random fallback invalidates every token on restart
-        # and is not shared across workers/replicas.
+        # key comes from the arg, then env, else a random throwaway.
+        # throwaway means tokens break on restart, so set SECRET_KEY in prod.
         resolved = (
             secret_key
             or os.getenv("PHOENIX_SECRET_KEY")
@@ -112,19 +109,15 @@ class AuthenticationManager:
         if not resolved:
             resolved = secrets.token_urlsafe(32)
             logger.warning(
-                "No SECRET_KEY/PHOENIX_SECRET_KEY set; generated an ephemeral "
-                "JWT signing key. Tokens will not survive a restart and are "
-                "not valid across multiple workers. Set SECRET_KEY in the "
-                "environment for any non-local deployment."
+                "No SECRET_KEY set, using a random one. Tokens won't survive a "
+                "restart or work across workers. Set SECRET_KEY in prod."
             )
         self.secret_key = resolved
         self.token_expiration_hours = token_expiration_hours
         self.users: Dict[str, User] = {}
         self.access_control = AccessControl()
         self.valid_tokens: Dict[str, TokenData] = {}
-        # Explicitly revoked tokens. A signed, unexpired JWT is otherwise
-        # self-validating, so revocation must be tracked to actually take
-        # effect (see verify_token).
+        # revoked jwts are still validly signed, so track them by hand
         self.revoked_tokens: set = set()
         self.failed_login_attempts: Dict[str, int] = {}
         self.max_failed_attempts = 5
@@ -171,7 +164,7 @@ class AuthenticationManager:
         return token_data
 
     def _issue_token(self, user: "User") -> "TokenData":
-        """Mint a signed JWT for a user and record it as valid."""
+        """Make a signed JWT for a user and remember it."""
         now = datetime.now()
         expires_at = now + timedelta(hours=self.token_expiration_hours)
         payload = {
@@ -179,9 +172,7 @@ class AuthenticationManager:
             'username': user.username,
             'role': user.role.value,
             'iat': now,
-            # A unique token id guarantees distinct tokens even when two are
-            # issued within the same second (e.g. login immediately followed by
-            # refresh), so a refreshed token never collides with a revoked one.
+            # jti stops a login + immediate refresh from minting the same token
             'jti': secrets.token_urlsafe(8),
             'exp': expires_at,
         }
@@ -191,7 +182,7 @@ class AuthenticationManager:
         return token_data
 
     def refresh_token(self, token: str) -> Optional["TokenData"]:
-        """Validate an existing token and issue a fresh one for the same user."""
+        """Check a token and hand back a new one for the same user."""
         token_data = self.verify_token(token)
         if not token_data:
             return None
@@ -237,8 +228,7 @@ class AuthenticationManager:
         return token_data
     
     def revoke_token(self, token: str) -> bool:
-        """Revoke a token so it can no longer be verified, even though its JWT
-        signature is still otherwise valid. Returns True if the token was known."""
+        """Revoke a token. Returns True if it was a known one."""
         self.revoked_tokens.add(token)
         if token in self.valid_tokens:
             del self.valid_tokens[token]

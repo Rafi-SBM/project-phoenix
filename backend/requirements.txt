@@ -1,6 +1,4 @@
-# Project Phoenix — backend runtime dependencies
-# Pinned for reproducible builds. This list is derived from what the code in
-# backend/ actually imports (verified), not an aspirational tech-stack wishlist.
+# Phoenix backend runtime deps. Pinned. Only what the code actually imports.
 # Python 3.11+.
 
 # Web framework / ASGI server

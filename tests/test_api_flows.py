@@ -1,8 +1,7 @@
-"""Functional tests for the real API flows (agents, memory, corrections).
+"""API flow tests: agents, memory, messaging, corrections.
 
-These are regression tests for endpoints that previously 500'd due to missing
-orchestrator methods / broken wiring. They drive the actual app via TestClient
-with auth enforced, so they need a reachable PostgreSQL (hence `database`).
+Regression cover for endpoints that used to 500 on missing wiring. Runs the
+real app via TestClient with auth on, so it needs a Postgres (marked database).
 """
 import importlib
 import os
