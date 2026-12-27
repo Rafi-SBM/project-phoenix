@@ -1,0 +1,17 @@
+# Project Phoenix — development & test dependencies
+# Install with:  pip install -r requirements-dev.txt
+-r requirements.txt
+
+# Test runner
+pytest==9.2.0
+pytest-asyncio==1.5.0
+pytest-cov==7.0.0
+httpx==0.29.0                      # FastAPI TestClient / async client
+Faker==40.83.0
+
+# Integration-test infrastructure (spin up real Postgres/Redis via containers)
+# These are only needed for the integration tests under tests/ that use
+# testcontainers; the pure-unit tests do not require them.
+redis==8.2.1
+celery==5.7.0
+testcontainers==4.16.0
