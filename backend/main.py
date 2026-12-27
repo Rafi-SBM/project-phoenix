@@ -20,6 +20,7 @@ from autonomous_system.core import (
     EventType, MetricType, MemoryType, MemoryPriority,
     MessageType
 )
+from autonomous_system.core.auth import UserRole
 from autonomous_system.core.llm_system_integration import (
     initialize_llm_integration, get_llm_integrator,
     initialize_all_llm, shutdown_all_llm
@@ -136,6 +137,16 @@ def require(permission: PermissionLevel):
     return _dependency
 
 
+async def require_admin(token: str = Depends(get_token)) -> str:
+    """Only let admins through. Used for user management."""
+    if not AUTH_ENABLED:
+        return token
+    token_data = get_orchestrator().auth_manager.verify_token(token)
+    if not token_data or token_data.role != UserRole.ADMIN:
+        raise HTTPException(status_code=403, detail="Admin only")
+    return token
+
+
 # --- Health & Status Endpoints ---
 
 @app.get("/health")
@@ -170,8 +181,47 @@ async def login(username: str, password: str):
     
     if not token:
         raise HTTPException(status_code=401, detail="Invalid credentials")
-    
+
     return {"token": token, "type": "bearer"}
+
+
+class UserCreate(BaseModel):
+    username: str
+    email: str
+    password: str
+    role: str = "viewer"
+
+
+@app.post("/auth/users")
+async def create_user(payload: UserCreate, token: str = Depends(require_admin)):
+    """Create a user. Admin only."""
+    try:
+        role = UserRole(payload.role)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid role")
+
+    user_id = get_orchestrator().auth_manager.register_user(
+        payload.username, payload.email, payload.password, role
+    )
+    if not user_id:
+        raise HTTPException(status_code=409, detail="Username already exists")
+    return {"user_id": user_id, "username": payload.username, "role": role.value}
+
+
+@app.get("/auth/users")
+async def list_users(token: str = Depends(require_admin)):
+    """List users. Admin only."""
+    users = [
+        {
+            "user_id": u.user_id,
+            "username": u.username,
+            "email": u.email,
+            "role": u.role.value,
+            "is_active": u.is_active,
+        }
+        for u in get_orchestrator().auth_manager.users.values()
+    ]
+    return {"users": users, "count": len(users)}
 
 
 # --- Agent Management Endpoints ---

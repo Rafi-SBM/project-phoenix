@@ -109,6 +109,40 @@ def test_messaging_and_tasks(client, auth):
     assert bad.status_code == 400
 
 
+# --- User management (admin only) ------------------------------------------
+
+def test_user_management(client, auth):
+    # list includes the bootstrap admin
+    listed = client.get("/auth/users", headers=auth)
+    assert listed.status_code == 200
+    assert listed.json()["count"] >= 1
+
+    # create a viewer, then log in as them
+    import uuid
+    uname = f"viewer_{uuid.uuid4().hex[:8]}"
+    created = client.post("/auth/users", headers=auth, json={
+        "username": uname, "email": f"{uname}@x.com", "password": "pw", "role": "viewer",
+    })
+    assert created.status_code == 200, created.text
+
+    login = client.post("/auth/login", params={"username": uname, "password": "pw"})
+    assert login.status_code == 200
+    viewer = {"Authorization": f"Bearer {login.json()['token']}"}
+
+    # a viewer can read but can't reach admin-only user management
+    assert client.get("/agents", headers=viewer).status_code == 200
+    assert client.get("/auth/users", headers=viewer).status_code == 403
+    # ...and can't create agents (no CREATE permission)
+    assert client.post("/agents", params={"agent_type": "monitor", "name": "x"},
+                       headers=viewer).status_code == 403
+
+
+def test_create_user_bad_role(client, auth):
+    r = client.post("/auth/users", headers=auth,
+                    json={"username": "x", "email": "x@x.com", "password": "p", "role": "wizard"})
+    assert r.status_code == 400
+
+
 # --- Corrections ------------------------------------------------------------
 
 def test_corrections_list_and_missing(client, auth):
