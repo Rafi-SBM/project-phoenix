@@ -129,6 +129,40 @@ class CoreOrchestrator:
             except Exception as e:
                 self.logger.warning(f"Could not rehydrate memories: {e}")
 
+            # recreate agents that existed before the restart
+            try:
+                agent_rows = self.db_manager.get_all_agents()
+                for row in agent_rows:
+                    config = AgentConfig(
+                        agent_id=row["id"],
+                        agent_type=row["agent_type"],
+                        name=row["name"],
+                        description=row.get("description") or "",
+                    )
+                    self.agent_registry.create_agent(
+                        config, message_bus=self.message_bus, state_manager=self.state_manager
+                    )
+                if agent_rows:
+                    self.logger.info(f"Loaded {len(agent_rows)} agents from the database")
+            except Exception as e:
+                self.logger.warning(f"Could not rehydrate agents: {e}")
+
+            # pull correction records back into the cache
+            try:
+                for rec in self.db_manager.get_all_corrections():
+                    if rec.get("id"):
+                        self.corrections[rec["id"]] = rec
+            except Exception as e:
+                self.logger.warning(f"Could not rehydrate corrections: {e}")
+
+            # keep token revocations across restarts
+            try:
+                for tok in self.db_manager.get_revoked_tokens():
+                    self.auth_manager.revoked_tokens.add(tok)
+                self.auth_manager._persist_revoked = self.db_manager.save_revoked_token
+            except Exception as e:
+                self.logger.warning(f"Could not load revoked tokens: {e}")
+
             # admin creds from env; defaults are for local dev only
             import os
             admin_username = os.getenv("ADMIN_USERNAME", "admin")
@@ -247,16 +281,21 @@ class CoreOrchestrator:
             )
             
             if agent:
+                try:
+                    self.db_manager.save_agent(agent_id, agent_type, agent_name, description)
+                except Exception as e:
+                    self.logger.warning(f"Agent not persisted: {e}")
+
                 self.event_tracker.track_event(
                     EventType.AGENT_CREATED,
                     {'agent_id': agent_id, 'agent_type': agent_type, 'name': agent_name}
                 )
-                
+
                 self.structured_logger.info(
                     f"Agent created: {agent_name}",
                     {'agent_id': agent_id, 'agent_type': agent_type}
                 )
-                
+
                 return agent_id
         except Exception as e:
             self.logger.error(f"Agent creation failed: {e}")
@@ -268,8 +307,13 @@ class CoreOrchestrator:
         return self.agent_registry.get_agent(agent_id)
 
     def remove_agent(self, agent_id: str) -> bool:
-        """Remove an agent from the registry."""
-        return self.agent_registry.remove_agent(agent_id)
+        """Remove an agent from the registry and the database."""
+        removed = self.agent_registry.remove_agent(agent_id)
+        try:
+            self.db_manager.delete_agent(agent_id)
+        except Exception as e:
+            self.logger.warning(f"Agent delete not persisted: {e}")
+        return removed
 
     def get_agent_status(self, agent_id: str) -> Optional[Dict[str, Any]]:
         """Get agent status"""
@@ -383,6 +427,10 @@ class CoreOrchestrator:
         record["id"] = correction_id
         record.setdefault("timestamp", datetime.now().isoformat())
         self.corrections[correction_id] = record
+        try:
+            self.db_manager.save_correction(correction_id, record, record.get("agent_id"))
+        except Exception as e:
+            self.logger.warning(f"Correction not persisted: {e}")
         return correction_id
 
     async def get_corrections(self, agent_id: str = None, limit: int = 50) -> List[Dict[str, Any]]:

@@ -379,6 +379,26 @@ class PostgreSQLDatabase:
                 confidence_score FLOAT,
                 last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
+
+            CREATE TABLE IF NOT EXISTS autonomous_system.agents (
+                id TEXT PRIMARY KEY,
+                agent_type VARCHAR(50) NOT NULL,
+                name VARCHAR(255) NOT NULL,
+                description TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS autonomous_system.corrections (
+                id TEXT PRIMARY KEY,
+                agent_id VARCHAR(100),
+                data JSONB NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS autonomous_system.revoked_tokens (
+                token TEXT PRIMARY KEY,
+                revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
         ''')
         
         print(" Database migrations completed")
@@ -403,7 +423,56 @@ class PostgreSQLDatabase:
         cursor = self.connection.cursor()
         cursor.execute('DELETE FROM autonomous_system.memory WHERE id = %s', (memory_id,))
         return cursor.rowcount > 0
-    
+
+    # --- agents ---
+
+    def save_agent(self, agent_id: str, agent_type: str, name: str, description: str = None) -> None:
+        cursor = self.connection.cursor()
+        cursor.execute('''
+            INSERT INTO autonomous_system.agents (id, agent_type, name, description)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description
+        ''', (agent_id, agent_type, name, description))
+
+    def delete_agent(self, agent_id: str) -> bool:
+        cursor = self.connection.cursor()
+        cursor.execute('DELETE FROM autonomous_system.agents WHERE id = %s', (agent_id,))
+        return cursor.rowcount > 0
+
+    def get_all_agents(self) -> List[Dict[str, Any]]:
+        cursor = self.connection.cursor(cursor_factory=self.extras.RealDictCursor)
+        cursor.execute('SELECT * FROM autonomous_system.agents ORDER BY created_at')
+        return [dict(row) for row in cursor.fetchall()]
+
+    # --- corrections ---
+
+    def save_correction(self, correction_id: str, data: Dict[str, Any], agent_id: str = None) -> None:
+        cursor = self.connection.cursor()
+        cursor.execute('''
+            INSERT INTO autonomous_system.corrections (id, agent_id, data)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data
+        ''', (correction_id, agent_id, json.dumps(data)))
+
+    def get_all_corrections(self) -> List[Dict[str, Any]]:
+        cursor = self.connection.cursor(cursor_factory=self.extras.RealDictCursor)
+        cursor.execute('SELECT data FROM autonomous_system.corrections ORDER BY created_at')
+        return [row["data"] for row in cursor.fetchall()]
+
+    # --- revoked tokens ---
+
+    def save_revoked_token(self, token: str) -> None:
+        cursor = self.connection.cursor()
+        cursor.execute(
+            'INSERT INTO autonomous_system.revoked_tokens (token) VALUES (%s) ON CONFLICT DO NOTHING',
+            (token,),
+        )
+
+    def get_revoked_tokens(self) -> List[str]:
+        cursor = self.connection.cursor()
+        cursor.execute('SELECT token FROM autonomous_system.revoked_tokens')
+        return [row[0] for row in cursor.fetchall()]
+
     def retrieve_memory(self, memory_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve memory entry"""
         cursor = self.connection.cursor(cursor_factory=self.extras.RealDictCursor)

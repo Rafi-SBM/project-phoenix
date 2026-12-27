@@ -119,6 +119,8 @@ class AuthenticationManager:
         self.valid_tokens: Dict[str, TokenData] = {}
         # revoked jwts are still validly signed, so track them by hand
         self.revoked_tokens: set = set()
+        # optional hook to persist a revocation (set by the orchestrator)
+        self._persist_revoked = None
         self.failed_login_attempts: Dict[str, int] = {}
         self.max_failed_attempts = 5
     
@@ -230,6 +232,11 @@ class AuthenticationManager:
     def revoke_token(self, token: str) -> bool:
         """Revoke a token. Returns True if it was a known one."""
         self.revoked_tokens.add(token)
+        if self._persist_revoked:
+            try:
+                self._persist_revoked(token)
+            except Exception:
+                pass
         if token in self.valid_tokens:
             del self.valid_tokens[token]
             logger.info(f"Token revoked")
