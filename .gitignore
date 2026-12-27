@@ -59,9 +59,9 @@ logs/
 *.swp
 *.swo
 Thumbs.db
-*.png
-*.jpg
-*.jpeg
+# Stray screenshots committed at the repo root (real image assets live under frontend/ and are tracked)
+/Screenshot*.png
+/*.png
 
 # ── Ollama learning data (large, generated) ──────────────
 ollama_learning_data/
@@ -88,10 +88,11 @@ API_QUICK_REFERENCE.md
 all_explanation.md
 .task11_manifest.txt
 .structure
-# Old root-level backend entry points (replaced by src/backend/)
-main.py
-config.py
-pytest.ini
+# Old root-level backend entry points (replaced by src/backend/) — anchored so they
+# do NOT match the real src/backend/main.py, src/backend/config.py, or tests/pytest.ini
+/main.py
+/config.py
+/pytest.ini
 
 # ── Monitoring / Generated ───────────────────────────────
 monitoring/
