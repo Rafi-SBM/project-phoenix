@@ -8,10 +8,11 @@ from outcomes, paired with a React dashboard for observing and driving it.
 > battle-tested production system. The HTTP API, the React dashboard and the
 > container stack all run and are covered by CI, and bearer-token
 > **authentication is enforced** on every mutating/protected endpoint. The
-> "self-healing" decision, memory and learning logic still runs in-process and
-> is largely **simulated / in-memory**, and the PostgreSQL layer is minimal
-> (see [Limitations](#limitations)). Treat it as a solid foundation to build
-> on, not a drop-in production service.
+> core state (memory, agents, corrections, token revocations) is **persisted to
+> Postgres and survives restarts**. What's still a prototype is the
+> "self-healing" decision/learning logic itself, which runs on **simulated**
+> signals (see [Limitations](#limitations)). Treat it as a solid foundation to
+> build on, not a drop-in production service.
 
 ## Architecture
 
@@ -123,25 +124,22 @@ every push.
 
 Known gaps, stated plainly so they can be prioritised:
 
-- **Role granularity is coarse.** Auth is enforced (401/403, token refresh and
-  revocation work), but only a default `admin` account is bootstrapped; there's
-  no self-service user management API yet, so non-admin roles can't be created
-  over HTTP. Token/revocation state is in-memory (lost on restart).
-- **Persistence is minimal.** The PostgreSQL layer creates a few tables and
-  answers health checks, but most system state (memory, agents, learning) lives
-  in process memory and is lost on restart.
 - **Self-healing is simulated.** Recovery decisions and the learning/RL
   components operate on in-memory models and synthetic scenarios, not real
-  infrastructure signals.
+  infrastructure signals. This is the main thing still missing for a real
+  product.
+- **Agent state isn't fully persisted.** Agents, memories, corrections and token
+  revocations now survive a restart (they're written to Postgres and reloaded on
+  startup), but an agent comes back `idle` — its in-flight runtime state isn't
+  restored.
+- **Single-process rate limiting.** The limiter is per-IP in process memory; a
+  shared store (Redis) would be needed to enforce limits across replicas.
+- **Frontend auth is separate.** The dashboard uses Clerk while the backend uses
+  its own JWT; they aren't wired together yet.
 - **Test depth varies.** The API flows (auth, agent lifecycle, memory CRUD,
-  corrections) now have real functional tests (`tests/test_auth.py`,
-  `tests/test_api_flows.py`), and the unit suite is large, but coverage of the
-  core self-healing decision logic is still thin. Note: `tests/test_api_endpoints.py`
-  targets an older, imagined REST surface that never existed and does not run —
-  it should be deleted or rewritten.
-- **No Redis/MongoDB.** Earlier docs advertised them; the code uses neither, so
-  they were removed from the stack. Add them back alongside the code that needs
-  them.
+  corrections, user management, rate limiting) have real functional tests, and
+  the unit suite is large, but coverage of the core self-healing decision logic
+  is still thin.
 
 ## License
 
