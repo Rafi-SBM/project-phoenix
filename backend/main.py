@@ -7,10 +7,11 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import List, Dict
+from typing import List, Dict, Optional
 from fastapi import FastAPI, Depends, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 import uvicorn
 
 from autonomous_system.core import (
@@ -260,52 +261,38 @@ async def execute_task(
 
 # --- Memory Management Endpoints ---
 
+class MemoryCreate(BaseModel):
+    """Request body for storing a memory."""
+    content: Dict
+    memory_type: str
+    agent_id: Optional[str] = None
+    tags: Optional[List[str]] = None
+
+
 @app.post("/memory")
 async def store_memory(
-    content: dict,
-    memory_type: str,
-    agent_id: str = None,
-    tags: list = None,
-    token: str = Depends(get_token)
+    payload: MemoryCreate,
+    token: str = Depends(require(PermissionLevel.CREATE)),
 ):
-    """Store memory"""
+    """Store a memory item (JSON body)."""
     orchestrator = get_orchestrator()
-    
-    if not orchestrator.verify_user_permission(token, PermissionLevel.CREATE):
-        raise HTTPException(status_code=403, detail="Insufficient permissions")
-    
+
     try:
-        mt = MemoryType[memory_type.upper()]
-        memory_id = orchestrator.store_memory(
-            content=content,
-            memory_type=mt,
-            agent_id=agent_id,
-            tags=tags or []
-        )
-        return {"memory_id": memory_id, "status": "stored"}
+        mt = MemoryType[payload.memory_type.upper()]
     except KeyError:
         raise HTTPException(status_code=400, detail="Invalid memory type")
 
-
-@app.get("/memory/{memory_id}")
-async def retrieve_memory(
-    memory_id: str,
-    token: str = Depends(get_token)
-):
-    """Retrieve memory"""
-    orchestrator = get_orchestrator()
-    
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
-        raise HTTPException(status_code=403, detail="Insufficient permissions")
-    
-    memory = orchestrator.retrieve_memory(memory_id)
-    
-    if not memory:
-        raise HTTPException(status_code=404, detail="Memory not found")
-    
-    return memory
+    memory_id = orchestrator.store_memory(
+        content=payload.content,
+        memory_type=mt,
+        agent_id=payload.agent_id,
+        tags=payload.tags or [],
+    )
+    return {"memory_id": memory_id, "status": "stored"}
 
 
+# NOTE: the static /memory/search route must be declared BEFORE the dynamic
+# /memory/{memory_id} route, otherwise "search" is captured as a memory id.
 @app.get("/memory/search")
 async def search_memories(
     query: str = None,
@@ -315,22 +302,41 @@ async def search_memories(
 ):
     """Search memories"""
     orchestrator = get_orchestrator()
-    
+
     if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
-    
+
     try:
         mt = MemoryType[memory_type.upper()] if memory_type else None
     except KeyError:
         raise HTTPException(status_code=400, detail="Invalid memory type")
-    
+
     memories = orchestrator.search_memories(
         query=query,
         agent_id=agent_id,
         memory_type=mt
     )
-    
+
     return {"memories": memories, "count": len(memories)}
+
+
+@app.get("/memory/{memory_id}")
+async def retrieve_memory(
+    memory_id: str,
+    token: str = Depends(get_token)
+):
+    """Retrieve memory"""
+    orchestrator = get_orchestrator()
+
+    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+
+    memory = orchestrator.retrieve_memory(memory_id)
+
+    if not memory:
+        raise HTTPException(status_code=404, detail="Memory not found")
+
+    return memory
 
 
 # --- Monitoring & Logging Endpoints ---

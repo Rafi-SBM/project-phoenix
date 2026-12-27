@@ -57,8 +57,8 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r backend/requirements-dev.txt
-      - name: Auth enforcement tests
-        run: pytest tests/test_auth.py -q
+      - name: Auth & API flow tests
+        run: pytest -m database -q
 
   frontend-build:
     name: Frontend · build

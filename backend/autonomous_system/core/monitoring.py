@@ -83,7 +83,7 @@ class Event:
     def to_dict(self) -> Dict:
         """Convert to dictionary"""
         return {
-            'event_type': self.event_type.value,
+            'event_type': getattr(self.event_type, 'value', self.event_type),
             'details': self.details,
             'timestamp': self.timestamp.isoformat()
         }
@@ -101,7 +101,7 @@ class MetricRecord:
     def to_dict(self) -> Dict:
         """Convert to dictionary"""
         return {
-            'metric_type': self.metric_type.value,
+            'metric_type': getattr(self.metric_type, 'value', self.metric_type),
             'value': self.value,
             'timestamp': self.timestamp.isoformat(),
             'tags': self.tags

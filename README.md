@@ -133,8 +133,12 @@ Known gaps, stated plainly so they can be prioritised:
 - **Self-healing is simulated.** Recovery decisions and the learning/RL
   components operate on in-memory models and synthetic scenarios, not real
   infrastructure signals.
-- **Test depth varies.** Many tests are broad input/parametrization checks;
-  coverage of the core decision logic is still thin.
+- **Test depth varies.** The API flows (auth, agent lifecycle, memory CRUD,
+  corrections) now have real functional tests (`tests/test_auth.py`,
+  `tests/test_api_flows.py`), and the unit suite is large, but coverage of the
+  core self-healing decision logic is still thin. Note: `tests/test_api_endpoints.py`
+  targets an older, imagined REST surface that never existed and does not run —
+  it should be deleted or rewritten.
 - **No Redis/MongoDB.** Earlier docs advertised them; the code uses neither, so
   they were removed from the stack. Add them back alongside the code that needs
   them.

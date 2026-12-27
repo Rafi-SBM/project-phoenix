@@ -265,8 +265,20 @@ class BaseAgent(ABC):
     def get_state(self) -> AgentState:
         """Get current agent state"""
         return self.state_manager.get_state(self.config.agent_id)
-    
-    def publish_message(self, receiver_id: Optional[str], message_type: MessageType, 
+
+    async def start(self) -> bool:
+        """Start the agent (transition to RUNNING)."""
+        self.set_state(AgentState.RUNNING)
+        self.logger.info(f"Agent started: {self.config.agent_id}")
+        return True
+
+    async def stop(self) -> bool:
+        """Stop the agent (transition to STOPPED)."""
+        self.set_state(AgentState.STOPPED)
+        self.logger.info(f"Agent stopped: {self.config.agent_id}")
+        return True
+
+    def publish_message(self, receiver_id: Optional[str], message_type: MessageType,
                        content: Dict[str, Any], priority: Priority = Priority.NORMAL,
                        requires_response: bool = False):
         """Publish a message"""

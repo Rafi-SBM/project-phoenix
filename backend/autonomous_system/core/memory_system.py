@@ -117,10 +117,17 @@ class ShortTermMemory:
         # Sort by recency
         return sorted(results, key=lambda x: x.last_accessed or x.timestamp, reverse=True)
     
+    def delete(self, item_id: str) -> bool:
+        """Delete an item from short-term memory. Returns True if present."""
+        if item_id in self.cache:
+            del self.cache[item_id]
+            return True
+        return False
+
     def clear(self):
         """Clear all short-term memory"""
         self.cache.clear()
-    
+
     def get_all(self) -> List[MemoryItem]:
         """Get all items"""
         return list(self.cache.values())
@@ -161,8 +168,15 @@ class LongTermMemory:
         
         # Would query database here if not in index
         return None
-    
-    def search(self, query: str = None, tags: List[str] = None, 
+
+    def delete(self, item_id: str) -> bool:
+        """Delete an item from long-term memory. Returns True if present."""
+        if item_id in self.memories:
+            del self.memories[item_id]
+            return True
+        return False
+
+    def search(self, query: str = None, tags: List[str] = None,
                memory_type: MemoryType = None, agent_id: str = None) -> List[MemoryItem]:
         """Search long-term memory with multiple filters"""
         results = []
@@ -347,6 +361,15 @@ class MemoryManager:
         return sorted(unique_results.values(), 
                      key=lambda x: (x.priority.value, -x.access_count))
     
+    def delete_memory(self, item_id: str) -> bool:
+        """Delete a memory item from both tiers. Returns True if it existed."""
+        removed_short = self.short_term.delete(item_id)
+        removed_long = self.long_term.delete(item_id)
+        removed = removed_short or removed_long
+        if removed:
+            self.logger.info(f"Memory deleted: {item_id}")
+        return removed
+
     def get_agent_context(self, agent_id: str, limit: int = 20) -> Dict[str, Any]:
         """Get context window for an agent (recent relevant memories)"""
         memories = self.search_memory(agent_id=agent_id)[:limit]

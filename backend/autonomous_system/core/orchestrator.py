@@ -68,6 +68,16 @@ class CoreOrchestrator:
         self.message_bus = MessageBus()
         self.state_manager = StateManager()
         self.agent_registry = AgentRegistry()
+        # Register the built-in agent types so agents can actually be created
+        # through the API / orchestrator (the registry starts empty).
+        for _type_name, _agent_cls in (
+            ("supervisor", SupervisorAgent),
+            ("worker", WorkerAgent),
+            ("monitor", MonitorAgent),
+            ("learning", LearningAgent),
+            ("decision", DecisionAgent),
+        ):
+            self.agent_registry.register_agent_type(_type_name, _agent_cls)
         
         # Initialize memory system
         self.memory_manager = MemoryManager(short_term_size=1000)
@@ -89,6 +99,9 @@ class CoreOrchestrator:
         self.system_initialized = False
         self.startup_time = None
         self.system_id = None
+        # In-memory log of self-correction records, keyed by correction id.
+        # Populated by record_correction() as the system applies corrections.
+        self.corrections: Dict[str, Dict[str, Any]] = {}
     
     async def initialize(self) -> bool:
         """Initialize all system components"""
@@ -239,6 +252,14 @@ class CoreOrchestrator:
         
         return None
     
+    def get_agent(self, agent_id: str):
+        """Get the agent instance, or None if unknown."""
+        return self.agent_registry.get_agent(agent_id)
+
+    def remove_agent(self, agent_id: str) -> bool:
+        """Remove an agent from the registry."""
+        return self.agent_registry.remove_agent(agent_id)
+
     def get_agent_status(self, agent_id: str) -> Optional[Dict[str, Any]]:
         """Get agent status"""
         agent = self.agent_registry.get_agent(agent_id)
@@ -316,6 +337,45 @@ class CoreOrchestrator:
             memory_type=memory_type
         )
         return [m.to_dict() for m in memories]
+
+    async def delete_memory(self, memory_id: str) -> bool:
+        """Delete a memory item. Returns True if it existed."""
+        return self.memory_manager.delete_memory(memory_id)
+
+    # --- Self-correction records ---
+
+    def record_correction(self, correction: Dict[str, Any]) -> str:
+        """Record a self-correction so it can be listed and replayed."""
+        import uuid
+        correction_id = correction.get("id") or str(uuid.uuid4())
+        record = dict(correction)
+        record["id"] = correction_id
+        record.setdefault("timestamp", datetime.now().isoformat())
+        self.corrections[correction_id] = record
+        return correction_id
+
+    async def get_corrections(self, agent_id: str = None, limit: int = 50) -> List[Dict[str, Any]]:
+        """List recorded corrections, newest last, optionally filtered by agent."""
+        items = list(self.corrections.values())
+        if agent_id:
+            items = [c for c in items if c.get("agent_id") == agent_id]
+        return items[-limit:]
+
+    async def get_correction(self, correction_id: str) -> Optional[Dict[str, Any]]:
+        """Return a single correction record, or None if unknown."""
+        return self.corrections.get(correction_id)
+
+    async def replay_correction(self, correction_id: str) -> Dict[str, Any]:
+        """Replay a recorded correction. Returns the replay outcome."""
+        correction = self.corrections.get(correction_id)
+        if not correction:
+            return {"replayed": False, "reason": "correction not found"}
+        return {
+            "replayed": True,
+            "correction_id": correction_id,
+            "strategy": correction.get("strategy"),
+            "original": correction,
+        }
     
     # --- Monitoring & Logging ---
     

@@ -1,0 +1,90 @@
+"""Functional tests for the real API flows (agents, memory, corrections).
+
+These are regression tests for endpoints that previously 500'd due to missing
+orchestrator methods / broken wiring. They drive the actual app via TestClient
+with auth enforced, so they need a reachable PostgreSQL (hence `database`).
+"""
+import importlib
+import os
+
+import pytest
+
+pytestmark = pytest.mark.database
+
+ADMIN_USER = os.getenv("ADMIN_USERNAME", "admin")
+ADMIN_PASS = os.getenv("ADMIN_PASSWORD", "admin_password")
+
+
+@pytest.fixture(scope="module")
+def client():
+    os.environ["REQUIRE_AUTH"] = "true"
+    from fastapi.testclient import TestClient
+    import main as main_module
+    main_module = importlib.reload(main_module)
+    with TestClient(main_module.app) as c:
+        yield c
+
+
+@pytest.fixture(scope="module")
+def auth(client):
+    r = client.post("/auth/login", params={"username": ADMIN_USER, "password": ADMIN_PASS})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+# --- Read endpoints all return 200 (previously several 500'd) --------------
+
+@pytest.mark.parametrize("path", [
+    "/status", "/agents", "/metrics", "/alerts", "/logs", "/events",
+    "/corrections", "/memory/search?query=x", "/llm/health",
+])
+def test_read_endpoints_ok(client, auth, path):
+    assert client.get(path, headers=auth).status_code == 200
+
+
+# --- Agent lifecycle --------------------------------------------------------
+
+def test_agent_lifecycle(client, auth):
+    created = client.post("/agents", params={"agent_type": "monitor", "name": "m1"}, headers=auth)
+    assert created.status_code == 200, created.text
+    agent_id = created.json()["agent_id"]
+
+    assert client.get(f"/agents/{agent_id}", headers=auth).status_code == 200
+    assert client.post(f"/agents/{agent_id}/start", headers=auth).status_code == 200
+    assert client.post(f"/agents/{agent_id}/stop", headers=auth).status_code == 200
+    assert client.patch(f"/agents/{agent_id}", json={"name": "m2"}, headers=auth).status_code == 200
+    assert client.delete(f"/agents/{agent_id}", headers=auth).status_code == 200
+    # Gone now.
+    assert client.get(f"/agents/{agent_id}", headers=auth).status_code == 404
+
+
+# --- Memory CRUD ------------------------------------------------------------
+
+def test_memory_crud(client, auth):
+    stored = client.post(
+        "/memory",
+        headers=auth,
+        json={"content": {"note": "hello"}, "memory_type": "SHORT_TERM",
+              "agent_id": "a1", "tags": ["t"]},
+    )
+    assert stored.status_code == 200, stored.text
+    memory_id = stored.json()["memory_id"]
+
+    assert client.get(f"/memory/{memory_id}", headers=auth).status_code == 200
+    assert client.get("/memory/search", params={"query": "hello"}, headers=auth).status_code == 200
+    assert client.delete(f"/memory/{memory_id}", headers=auth).status_code == 200
+    # Deleting a missing memory is a clean 404, not a 500.
+    assert client.delete(f"/memory/{memory_id}", headers=auth).status_code == 404
+
+
+def test_store_invalid_memory_type(client, auth):
+    r = client.post("/memory", headers=auth,
+                    json={"content": {"x": 1}, "memory_type": "NOT_A_TYPE"})
+    assert r.status_code == 400
+
+
+# --- Corrections ------------------------------------------------------------
+
+def test_corrections_list_and_missing(client, auth):
+    assert client.get("/corrections", headers=auth).status_code == 200
+    assert client.get("/corrections/does-not-exist", headers=auth).status_code == 404
