@@ -4,15 +4,41 @@ An experimental **autonomous self-healing system**: a FastAPI backend that
 monitors components, detects failures, decides on recovery actions, and learns
 from outcomes, paired with a React dashboard for observing and driving it.
 
-> **Status — honest assessment.** This is a working prototype, not a
-> battle-tested production system. The HTTP API, the React dashboard and the
-> container stack all run and are covered by CI, and bearer-token
-> **authentication is enforced** on every mutating/protected endpoint. The
-> core state (memory, agents, corrections, token revocations) is **persisted to
-> Postgres and survives restarts**. What's still a prototype is the
-> "self-healing" decision/learning logic itself, which runs on **simulated**
-> signals (see [Limitations](#limitations)). Treat it as a solid foundation to
-> build on, not a drop-in production service.
+> **Status.** The HTTP API, React dashboard and container stack run and are
+> covered by CI; bearer-token **auth is enforced**; and core state (memory,
+> agents, corrections, token revocations, healing targets/incidents) is
+> **persisted to Postgres and survives restarts**. The self-healing loop is
+> **real** — it monitors live targets and actually restarts failed containers
+> through the Docker API (see below), not on simulated signals. See
+> [Limitations](#limitations) for what's still rough.
+
+## Self-healing (real)
+
+The engine watches registered targets and recovers them on its own:
+
+1. **Monitor** — probes each target's real state: an HTTP endpoint (status +
+   latency) and/or a Docker container (running state + healthcheck).
+2. **Detect** — flags real failures: `down`, `unhealthy`, `timeout`, `http_5xx`.
+3. **Recover** — actually restarts the backing container via the Docker API, then
+   re-checks it. Repeated failures escalate to quarantine (stop) instead of
+   flapping.
+4. **Learn** — records every incident and tracks a success rate per
+   `failure|action`, exposed at `/healing/stats`.
+
+A background loop runs every `HEALING_INTERVAL_SECONDS` (default 15). Endpoints:
+`POST /healing/targets`, `GET /healing/targets`, `DELETE /healing/targets/{name}`,
+`POST /healing/run` (one cycle now), `GET /healing/incidents`, `GET /healing/stats`.
+
+```bash
+# register the demo container, kill it, watch the system bring it back
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  localhost:8000/healing/targets -d '{"name":"web","kind":"container","container":"phoenix-target"}'
+docker stop phoenix-target
+curl -X POST -H "Authorization: Bearer $TOKEN" localhost:8000/healing/run   # -> outcome "recovered"
+```
+
+The backend needs the Docker socket (mounted in `docker-compose.yml`) and the
+socket's group id via `DOCKER_GID` (find it with `stat -c %g /var/run/docker.sock`).
 
 ## Architecture
 
@@ -124,10 +150,11 @@ every push.
 
 Known gaps, stated plainly so they can be prioritised:
 
-- **Self-healing is simulated.** Recovery decisions and the learning/RL
-  components operate on in-memory models and synthetic scenarios, not real
-  infrastructure signals. This is the main thing still missing for a real
-  product.
+- **Self-healing scope is deliberately small.** It's real (monitors live
+  targets, restarts real containers, learns from outcomes), but the action space
+  is currently restart/quarantine on Docker containers plus HTTP health probing.
+  Richer recovery (scaling, config rollback, k8s, cloud signals) and the heavier
+  RL/meta-learning modules in the codebase aren't wired into the live loop yet.
 - **Agent state isn't fully persisted.** Agents, memories, corrections and token
   revocations now survive a restart (they're written to Postgres and reloaded on
   startup), but an agent comes back `idle` — its in-flight runtime state isn't
