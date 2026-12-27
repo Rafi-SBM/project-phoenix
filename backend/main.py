@@ -85,6 +85,32 @@ app.add_middleware(
 )
 
 
+# --- Rate limiting ---
+# simple per-IP sliding window. good enough for one process; a shared store
+# would be needed across replicas. set RATE_LIMIT_PER_MINUTE=0 to turn off.
+import time
+from collections import deque, defaultdict
+
+_RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "300"))
+_RATE_EXEMPT = {"/health", "/status", "/docs", "/openapi.json", "/redoc"}
+_hits = defaultdict(deque)
+
+
+@app.middleware("http")
+async def rate_limit(request, call_next):
+    if _RATE_LIMIT <= 0 or request.url.path in _RATE_EXEMPT:
+        return await call_next(request)
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    hits = _hits[client_ip]
+    while hits and hits[0] < now - 60:
+        hits.popleft()
+    if len(hits) >= _RATE_LIMIT:
+        return JSONResponse(status_code=429, content={"error": "Rate limit exceeded"})
+    hits.append(now)
+    return await call_next(request)
+
+
 # --- Dependency Injection ---
 
 # on by default. set REQUIRE_AUTH=false for local dev only.
@@ -125,6 +151,13 @@ async def get_token(authorization: str = Header(None)) -> str:
             headers={"WWW-Authenticate": "Bearer"},
         )
     return token
+
+
+def _authz(token: str, permission: PermissionLevel) -> bool:
+    """Permission check that respects REQUIRE_AUTH (open when auth is off)."""
+    if not AUTH_ENABLED:
+        return True
+    return get_orchestrator().verify_user_permission(token, permission)
 
 
 def require(permission: PermissionLevel):
@@ -237,7 +270,7 @@ async def create_agent(
     orchestrator = get_orchestrator()
     
     # Verify permission
-    if not orchestrator.verify_user_permission(token, PermissionLevel.CREATE):
+    if not _authz(token, PermissionLevel.CREATE):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     
     agent_id = orchestrator.create_agent(agent_type, name, description)
@@ -258,7 +291,7 @@ async def list_agents(token: str = Depends(get_token)):
     """List all agents"""
     orchestrator = get_orchestrator()
     
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+    if not _authz(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     
     agents = orchestrator.get_all_agents_status()
@@ -270,7 +303,7 @@ async def get_agent(agent_id: str, token: str = Depends(get_token)):
     """Get agent details"""
     orchestrator = get_orchestrator()
     
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+    if not _authz(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     
     status = orchestrator.get_agent_status(agent_id)
@@ -292,7 +325,7 @@ async def execute_task(
     """Execute task on agent"""
     orchestrator = get_orchestrator()
     
-    if not orchestrator.verify_user_permission(token, PermissionLevel.EXECUTE):
+    if not _authz(token, PermissionLevel.EXECUTE):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     
     result = await orchestrator.execute_task(agent_id, task_data)
@@ -341,7 +374,7 @@ async def search_memories(
     """Search memories"""
     orchestrator = get_orchestrator()
 
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+    if not _authz(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
     try:
@@ -366,7 +399,7 @@ async def retrieve_memory(
     """Retrieve memory"""
     orchestrator = get_orchestrator()
 
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+    if not _authz(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
     memory = orchestrator.retrieve_memory(memory_id)
@@ -387,7 +420,7 @@ async def get_metrics(
     """Get system metrics"""
     orchestrator = get_orchestrator()
     
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+    if not _authz(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     
     try:
@@ -404,7 +437,7 @@ async def get_alerts(token: str = Depends(get_token)):
     """Get active alerts"""
     orchestrator = get_orchestrator()
     
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+    if not _authz(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     
     alerts = orchestrator.get_active_alerts()
@@ -419,7 +452,7 @@ async def get_logs(
     """Get system logs"""
     orchestrator = get_orchestrator()
     
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+    if not _authz(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     
     logs = orchestrator.get_system_logs(limit)
@@ -435,7 +468,7 @@ async def get_events(
     """Get event history"""
     orchestrator = get_orchestrator()
     
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+    if not _authz(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     
     try:
@@ -487,7 +520,7 @@ async def get_messages(
     """Get pending messages for agent"""
     orchestrator = get_orchestrator()
     
-    if not orchestrator.verify_user_permission(token, PermissionLevel.READ):
+    if not _authz(token, PermissionLevel.READ):
         raise HTTPException(status_code=403, detail="Insufficient permissions")
     
     messages = orchestrator.get_pending_messages(agent_id)

@@ -17,6 +17,7 @@ pytestmark = pytest.mark.database
 @pytest.fixture(scope="module")
 def client():
     os.environ["REQUIRE_AUTH"] = "true"
+    os.environ["RATE_LIMIT_PER_MINUTE"] = "0"
     from fastapi.testclient import TestClient
     import main as main_module
     main_module = importlib.reload(main_module)

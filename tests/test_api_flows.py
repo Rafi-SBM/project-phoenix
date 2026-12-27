@@ -17,6 +17,7 @@ ADMIN_PASS = os.getenv("ADMIN_PASSWORD", "admin_password")
 @pytest.fixture(scope="module")
 def client():
     os.environ["REQUIRE_AUTH"] = "true"
+    os.environ["RATE_LIMIT_PER_MINUTE"] = "0"
     from fastapi.testclient import TestClient
     import main as main_module
     main_module = importlib.reload(main_module)
@@ -148,3 +149,16 @@ def test_create_user_bad_role(client, auth):
 def test_corrections_list_and_missing(client, auth):
     assert client.get("/corrections", headers=auth).status_code == 200
     assert client.get("/corrections/does-not-exist", headers=auth).status_code == 404
+
+
+def test_correction_record_and_fetch(client, auth):
+    from autonomous_system.core.orchestrator import get_orchestrator
+    cid = get_orchestrator().record_correction(
+        {"agent_id": "a1", "strategy": "restart", "outcome": "ok"}
+    )
+    listing = client.get("/corrections", headers=auth)
+    assert listing.status_code == 200 and listing.json()["count"] >= 1
+
+    one = client.get(f"/corrections/{cid}", headers=auth)
+    assert one.status_code == 200
+    assert one.json()["strategy"] == "restart"
