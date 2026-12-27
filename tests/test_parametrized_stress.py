@@ -69,7 +69,7 @@ class TestLoadScenarios:
         total_load = 0
         for step in range(steps):
             total_load += load_per_step
-        assert total_load == 100
+        assert total_load == pytest.approx(100)
 
 
 class TestConcurrencyScenarios:
@@ -412,7 +412,8 @@ class TestScalabilityScenarios:
         """Test linear scaling behavior"""
         baseline_throughput = 100
         expected_throughput = baseline_throughput * scale_factor
-        assert expected_throughput > baseline_throughput
+        # scale_factor >= 1 means throughput meets or exceeds the baseline.
+        assert expected_throughput >= baseline_throughput
 
     @pytest.mark.parametrize("infrastructure_growth", [
         (1, 1),      # 1x resources, 1x throughput

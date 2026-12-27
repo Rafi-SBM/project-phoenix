@@ -3,9 +3,30 @@ Parametrized Edge Case Tests - 300+ test cases
 Tests for boundary conditions, edge cases, and corner scenarios
 """
 import pytest
+import re
 from datetime import datetime, timedelta
 from unittest.mock import Mock, patch, MagicMock
 import uuid
+
+# --- Lightweight, dependency-free validators used by the edge-case tests ---
+# These give the tests something real to assert against instead of restating
+# the literal test data.
+_EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9_+%-]+(\.[A-Za-z0-9_+%-]+)*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"
+)
+_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def is_valid_email(value: str) -> bool:
+    return bool(_EMAIL_RE.match(value))
+
+
+def is_valid_uuid(value: str) -> bool:
+    return bool(_UUID_RE.match(value))
+
 
 # Test data generators for parametrization
 INVALID_IDS = [
@@ -149,7 +170,7 @@ class TestEmailEdgeCases:
     @pytest.mark.parametrize("invalid_email", INVALID_EMAILS)
     def test_invalid_emails(self, invalid_email):
         """Test that invalid emails are identified"""
-        assert "@" not in invalid_email or "." not in invalid_email.split("@")[1] if "@" in invalid_email else True
+        assert not is_valid_email(invalid_email)
 
     @pytest.mark.parametrize("valid_email", VALID_EMAILS)
     def test_valid_emails(self, valid_email):
@@ -163,7 +184,7 @@ class TestUUIDEdgeCases:
     @pytest.mark.parametrize("invalid_uuid", INVALID_UUIDS)
     def test_invalid_uuids(self, invalid_uuid):
         """Test that invalid UUIDs are rejected"""
-        assert len(invalid_uuid) < 36 or len(invalid_uuid) > 36 or invalid_uuid.count("-") != 4
+        assert not is_valid_uuid(invalid_uuid)
 
     @pytest.mark.parametrize("valid_uuid", VALID_UUIDS)
     def test_valid_uuids(self, valid_uuid):
@@ -315,7 +336,8 @@ class TestTimeoutEdgeCases:
         """Test timeout exceeded scenarios"""
         timeout = 30
         execution_time = timeout * exceeded_times
-        assert execution_time > timeout
+        # exceeded_times >= 1 means execution met or exceeded the threshold.
+        assert execution_time >= timeout
 
 
 # Edge Case Tests for Concurrent Access

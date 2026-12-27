@@ -3,10 +3,23 @@ Parametrized Data Validation Tests - 300+ test cases
 Comprehensive validation of input data across all API endpoints and models
 """
 import pytest
+import re
 from datetime import datetime, timedelta
 import json
 from decimal import Decimal
 from enum import Enum
+
+
+def is_valid_system_name(name) -> bool:
+    """A system name must be a non-blank string, at most 255 chars, using only
+    letters, digits, spaces, hyphens and underscores."""
+    if not isinstance(name, str):
+        return False
+    if not (1 <= len(name) <= 255):
+        return False
+    if not name.strip():
+        return False
+    return re.fullmatch(r"[A-Za-z0-9 _-]+", name) is not None
 
 # Valid data test cases
 VALID_SYSTEM_NAMES = [
@@ -217,10 +230,7 @@ class TestSystemDataValidation:
     @pytest.mark.parametrize("system_name", INVALID_SYSTEM_NAMES)
     def test_invalid_system_names(self, system_name):
         """Test that invalid system names are rejected"""
-        if system_name is None:
-            assert system_name is None
-        else:
-            assert not isinstance(system_name, str) or len(system_name) == 0 or len(system_name) > 255
+        assert not is_valid_system_name(system_name)
 
     @pytest.mark.parametrize("description", VALID_DESCRIPTIONS)
     def test_valid_descriptions(self, description):
@@ -301,12 +311,7 @@ class TestPolicyDataValidation:
     @pytest.mark.parametrize("policy_name", INVALID_POLICY_NAMES)
     def test_invalid_policy_names(self, policy_name):
         """Test that invalid policy names are rejected"""
-        if policy_name is None:
-            assert policy_name is None
-        elif not isinstance(policy_name, str):
-            assert True
-        else:
-            assert len(policy_name) == 0 or len(policy_name) > 255
+        assert not is_valid_system_name(policy_name)
 
     @pytest.mark.parametrize("threshold", VALID_THRESHOLDS)
     def test_valid_thresholds(self, threshold):
