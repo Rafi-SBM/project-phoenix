@@ -302,11 +302,12 @@ class MemoryManager:
     def store_memory(self, content: Dict[str, Any], memory_type: MemoryType,
                     priority: MemoryPriority = MemoryPriority.NORMAL,
                     retention_days: int = 30, tags: List[str] = None,
-                    agent_id: str = None) -> str:
+                    agent_id: str = None, item_id: str = None) -> str:
         """Store memory in appropriate tier"""
         import uuid
-        item_id = str(uuid.uuid4())
-        
+        # caller can pass an id to rehydrate an existing memory from the db
+        item_id = item_id or str(uuid.uuid4())
+
         item = MemoryItem(
             item_id=item_id,
             memory_type=memory_type,

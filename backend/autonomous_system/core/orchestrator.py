@@ -112,7 +112,23 @@ class CoreOrchestrator:
             self.logger.info("Initializing database...")
             await self.db_manager.connect()
             await self.db_manager.migrate()
-            
+
+            # pull persisted memories back into the cache so they survive restarts
+            try:
+                rows = self.db_manager.search_memories(limit=10000)
+                for row in rows:
+                    self.memory_manager.store_memory(
+                        content=row["content"],
+                        memory_type=MemoryType(row["memory_type"]),
+                        tags=row.get("tags") or [],
+                        agent_id=row.get("agent_id"),
+                        item_id=row["id"],
+                    )
+                if rows:
+                    self.logger.info(f"Loaded {len(rows)} memories from the database")
+            except Exception as e:
+                self.logger.warning(f"Could not rehydrate memories: {e}")
+
             # admin creds from env; defaults are for local dev only
             import os
             admin_username = os.getenv("ADMIN_USERNAME", "admin")
@@ -307,21 +323,36 @@ class CoreOrchestrator:
     def store_memory(self, content: Dict[str, Any], memory_type: MemoryType,
                     agent_id: str = None, tags: List[str] = None,
                     priority: MemoryPriority = MemoryPriority.NORMAL) -> str:
-        """Store memory"""
-        return self.memory_manager.store_memory(
+        """Store memory in the cache and persist it to Postgres."""
+        memory_id = self.memory_manager.store_memory(
             content=content,
             memory_type=memory_type,
             priority=priority,
             tags=tags,
             agent_id=agent_id
         )
-    
+        try:
+            self.db_manager.store_memory(
+                content=content,
+                memory_type=memory_type.value,
+                agent_id=agent_id,
+                tags=tags or [],
+                memory_id=memory_id,
+            )
+        except Exception as e:
+            self.logger.warning(f"Memory not persisted: {e}")
+        return memory_id
+
     def retrieve_memory(self, memory_id: str) -> Optional[Dict[str, Any]]:
-        """Retrieve memory"""
+        """Retrieve from the cache, falling back to Postgres."""
         item = self.memory_manager.retrieve_memory(memory_id)
         if item:
             return item.to_dict()
-        return None
+        try:
+            return self.db_manager.retrieve_memory(memory_id)
+        except Exception as e:
+            self.logger.warning(f"Memory lookup failed: {e}")
+            return None
     
     def search_memories(self, query: str = None, agent_id: str = None,
                        memory_type: MemoryType = None) -> List[Dict[str, Any]]:
@@ -334,8 +365,13 @@ class CoreOrchestrator:
         return [m.to_dict() for m in memories]
 
     async def delete_memory(self, memory_id: str) -> bool:
-        """Delete a memory item. Returns True if it existed."""
-        return self.memory_manager.delete_memory(memory_id)
+        """Delete from the cache and Postgres. True if it existed anywhere."""
+        removed = self.memory_manager.delete_memory(memory_id)
+        try:
+            removed = self.db_manager.delete_memory(memory_id) or removed
+        except Exception as e:
+            self.logger.warning(f"Memory delete not persisted: {e}")
+        return removed
 
     # --- Self-correction records ---
 

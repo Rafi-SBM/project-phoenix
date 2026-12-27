@@ -348,7 +348,7 @@ class PostgreSQLDatabase:
         # Create tables if they don't exist
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS autonomous_system.memory (
-                id SERIAL PRIMARY KEY,
+                id TEXT PRIMARY KEY,
                 content JSONB NOT NULL,
                 memory_type VARCHAR(50) NOT NULL,
                 agent_id VARCHAR(100),
@@ -383,17 +383,26 @@ class PostgreSQLDatabase:
         
         print(" Database migrations completed")
     
-    def store_memory(self, content: Dict[str, Any], memory_type: str, agent_id: str = None, tags: List[str] = None) -> str:
-        """Store memory entry"""
+    def store_memory(self, content: Dict[str, Any], memory_type: str, agent_id: str = None,
+                     tags: List[str] = None, memory_id: str = None) -> str:
+        """Store memory entry. Pass memory_id to keep it in sync with the cache."""
         cursor = self.connection.cursor()
-        memory_id = str(uuid.uuid4())
-        
+        memory_id = memory_id or str(uuid.uuid4())
+
+        # upsert so a rehydrated/restored id doesn't trip the primary key
         cursor.execute('''
             INSERT INTO autonomous_system.memory (id, content, memory_type, agent_id, tags)
             VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content
         ''', (memory_id, json.dumps(content), memory_type, agent_id, tags or []))
-        
+
         return memory_id
+
+    def delete_memory(self, memory_id: str) -> bool:
+        """Delete a memory entry. Returns True if a row was removed."""
+        cursor = self.connection.cursor()
+        cursor.execute('DELETE FROM autonomous_system.memory WHERE id = %s', (memory_id,))
+        return cursor.rowcount > 0
     
     def retrieve_memory(self, memory_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve memory entry"""
