@@ -83,6 +83,33 @@ def test_store_invalid_memory_type(client, auth):
     assert r.status_code == 400
 
 
+# --- Messaging & task execution --------------------------------------------
+
+def test_messaging_and_tasks(client, auth):
+    agent_id = client.post(
+        "/agents", params={"agent_type": "worker", "name": "w1"}, headers=auth
+    ).json()["agent_id"]
+
+    # Execute a task against the agent.
+    assert client.post(f"/agents/{agent_id}/tasks", json={"task": "noop"},
+                       headers=auth).status_code == 200
+
+    # Send a message with a valid type, then read the agent's inbox.
+    sent = client.post("/messages", headers=auth, json={
+        "sender_id": "api", "receiver_id": agent_id,
+        "message_type": "COORDINATION", "content": {"m": 1},
+    })
+    assert sent.status_code == 200, sent.text
+    assert client.get(f"/messages/{agent_id}", headers=auth).status_code == 200
+
+    # An unknown message type is a clean 400, not a 500/422.
+    bad = client.post("/messages", headers=auth, json={
+        "sender_id": "api", "receiver_id": agent_id,
+        "message_type": "NOPE", "content": {},
+    })
+    assert bad.status_code == 400
+
+
 # --- Corrections ------------------------------------------------------------
 
 def test_corrections_list_and_missing(client, auth):

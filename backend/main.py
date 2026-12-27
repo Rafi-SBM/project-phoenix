@@ -411,32 +411,34 @@ async def get_events(
 
 # --- Message Passing Endpoints ---
 
+class MessageCreate(BaseModel):
+    """Request body for sending a message between agents."""
+    sender_id: str
+    receiver_id: str
+    message_type: str
+    content: Dict
+
+
 @app.post("/messages")
 async def send_message(
-    sender_id: str,
-    receiver_id: str,
-    message_type: str,
-    content: dict,
-    token: str = Depends(get_token)
+    payload: MessageCreate,
+    token: str = Depends(require(PermissionLevel.EXECUTE)),
 ):
-    """Send message between agents"""
+    """Send a message between agents (JSON body)."""
     orchestrator = get_orchestrator()
-    
-    if not orchestrator.verify_user_permission(token, PermissionLevel.EXECUTE):
-        raise HTTPException(status_code=403, detail="Insufficient permissions")
-    
+
     try:
-        mt = MessageType[message_type.upper()]
+        mt = MessageType[payload.message_type.upper()]
     except KeyError:
         raise HTTPException(status_code=400, detail="Invalid message type")
-    
+
     message_id = orchestrator.send_message(
-        sender_id=sender_id,
-        receiver_id=receiver_id,
+        sender_id=payload.sender_id,
+        receiver_id=payload.receiver_id,
         message_type=mt,
-        content=content
+        content=payload.content,
     )
-    
+
     return {"message_id": message_id, "status": "sent"}
 
 

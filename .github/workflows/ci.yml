@@ -58,7 +58,7 @@ jobs:
           cache: pip
       - run: pip install -r backend/requirements-dev.txt
       - name: Auth & API flow tests
-        run: pytest -m database -q
+        run: pytest tests/test_auth.py tests/test_api_flows.py -q
 
   frontend-build:
     name: Frontend · build
