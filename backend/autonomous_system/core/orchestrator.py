@@ -567,24 +567,20 @@ class CoreOrchestrator:
         
         return None
     
-    def send_protocol_message(self, sender_id: str, receiver_id: str, 
-                             protocol: MessageProtocol, content: Dict[str, Any]) -> str:
-        """Send message with specific protocol"""
+    async def send_protocol_message(self, sender_id: str, receiver_id: str,
+                                    protocol: MessageProtocol, content: Dict[str, Any]):
+        """Send a message through a protocol handler."""
         try:
-            message_id = self.message_protocol_handler.send_with_protocol(
-                sender_id=sender_id,
-                receiver_id=receiver_id,
-                protocol=protocol,
-                content=content
-            )
-            
+            message = {"sender_id": sender_id, "receiver_id": receiver_id, "content": content}
+            result = await self.message_protocol_handler.send_with_protocol(message, protocol)
+
             self.event_tracker.track_event(
                 EventType.TASK_STARTED,
                 {'sender': sender_id, 'receiver': receiver_id, 'protocol': protocol.value}
             )
-            
-            return message_id
-            
+
+            return result
+
         except Exception as e:
             self.logger.error(f"Protocol message sending failed: {e}")
             return None
