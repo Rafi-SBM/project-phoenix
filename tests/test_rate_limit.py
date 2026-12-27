@@ -10,6 +10,7 @@ pytestmark = pytest.mark.database
 def test_rate_limit_kicks_in():
     os.environ["REQUIRE_AUTH"] = "true"
     os.environ["RATE_LIMIT_PER_MINUTE"] = "3"
+    os.environ["HEALING_ENABLED"] = "false"
     from fastapi.testclient import TestClient
     import main as m
     m = importlib.reload(m)

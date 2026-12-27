@@ -36,6 +36,25 @@ services:
         condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    volumes:
+      # the self-healing engine drives Docker (restarts failed containers)
+      - /var/run/docker.sock:/var/run/docker.sock
+    # grant the non-root user the docker socket's group so it can use the API.
+    # DOCKER_GID is the socket's group id (991 on colima; `stat -c %g` to find it).
+    group_add:
+      - "${DOCKER_GID:-991}"
+
+  # a real container for the self-healing engine to watch and restart
+  target:
+    image: nginx:alpine
+    container_name: phoenix-target
+    ports:
+      - "8081:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost/"]
+      interval: 10s
+      timeout: 3s
+      retries: 2
 
 volumes:
   postgres_data:

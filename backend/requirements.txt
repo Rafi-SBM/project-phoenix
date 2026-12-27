@@ -20,3 +20,6 @@ PyJWT==2.15.1
 # Outbound HTTP (LLM/Ollama calls, external requests)
 aiohttp==3.14.5
 requests==2.34.2
+
+# Docker API — the self-healing engine restarts real containers through this
+docker==7.1.0

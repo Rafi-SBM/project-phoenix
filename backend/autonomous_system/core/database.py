@@ -399,6 +399,18 @@ class PostgreSQLDatabase:
                 token TEXT PRIMARY KEY,
                 revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
+
+            CREATE TABLE IF NOT EXISTS autonomous_system.healing_targets (
+                name TEXT PRIMARY KEY,
+                data JSONB NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS autonomous_system.healing_incidents (
+                id TEXT PRIMARY KEY,
+                target VARCHAR(255),
+                data JSONB NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
         ''')
         
         print(" Database migrations completed")
@@ -472,6 +484,42 @@ class PostgreSQLDatabase:
         cursor = self.connection.cursor()
         cursor.execute('SELECT token FROM autonomous_system.revoked_tokens')
         return [row[0] for row in cursor.fetchall()]
+
+    # --- self-healing targets & incidents ---
+
+    def save_target(self, name: str, data: Dict[str, Any]) -> None:
+        cursor = self.connection.cursor()
+        cursor.execute('''
+            INSERT INTO autonomous_system.healing_targets (name, data)
+            VALUES (%s, %s)
+            ON CONFLICT (name) DO UPDATE SET data = EXCLUDED.data
+        ''', (name, json.dumps(data)))
+
+    def delete_target(self, name: str) -> bool:
+        cursor = self.connection.cursor()
+        cursor.execute('DELETE FROM autonomous_system.healing_targets WHERE name = %s', (name,))
+        return cursor.rowcount > 0
+
+    def get_all_targets(self) -> List[Dict[str, Any]]:
+        cursor = self.connection.cursor(cursor_factory=self.extras.RealDictCursor)
+        cursor.execute('SELECT data FROM autonomous_system.healing_targets')
+        return [row["data"] for row in cursor.fetchall()]
+
+    def save_incident(self, incident_id: str, data: Dict[str, Any]) -> None:
+        cursor = self.connection.cursor()
+        cursor.execute('''
+            INSERT INTO autonomous_system.healing_incidents (id, target, data)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (id) DO NOTHING
+        ''', (incident_id, data.get("target"), json.dumps(data)))
+
+    def get_incidents(self, limit: int = 100) -> List[Dict[str, Any]]:
+        cursor = self.connection.cursor(cursor_factory=self.extras.RealDictCursor)
+        cursor.execute(
+            'SELECT data FROM autonomous_system.healing_incidents ORDER BY created_at DESC LIMIT %s',
+            (limit,),
+        )
+        return [row["data"] for row in cursor.fetchall()]
 
     def retrieve_memory(self, memory_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve memory entry"""

@@ -18,6 +18,7 @@ ADMIN_PASS = os.getenv("ADMIN_PASSWORD", "admin_password")
 def client():
     os.environ["REQUIRE_AUTH"] = "true"
     os.environ["RATE_LIMIT_PER_MINUTE"] = "0"
+    os.environ["HEALING_ENABLED"] = "false"
     from fastapi.testclient import TestClient
     import main as main_module
     main_module = importlib.reload(main_module)

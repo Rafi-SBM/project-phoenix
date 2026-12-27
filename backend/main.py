@@ -21,6 +21,7 @@ from autonomous_system.core import (
     MessageType
 )
 from autonomous_system.core.auth import UserRole
+from autonomous_system.core.healing import SelfHealingEngine, Target
 from autonomous_system.core.llm_system_integration import (
     initialize_llm_integration, get_llm_integrator,
     initialize_all_llm, shutdown_all_llm
@@ -52,11 +53,19 @@ async def lifespan(app: FastAPI):
     logger.info("Initializing LLM integration layer...")
     initialize_llm_integration(orchestrator)
     await initialize_all_llm()
-    
+
+    # start the self-healing loop against real targets
+    interval = int(os.getenv("HEALING_INTERVAL_SECONDS", "15"))
+    engine = SelfHealingEngine(db_manager=orchestrator.db_manager, interval_seconds=interval)
+    app.state.healing = engine
+    if os.getenv("HEALING_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off"):
+        await engine.start()
+
     yield
-    
+
     # Shutdown
     logger.info("Shutting down system...")
+    await engine.stop()
     await shutdown_all_llm()
     await orchestrator.shutdown()
 
@@ -935,6 +944,64 @@ async def revoke_token(
         "status": "revoked" if success else "revocation failed",
         "token_revoked": success,
     }
+
+
+# --- Self-healing Endpoints ---
+
+class TargetCreate(BaseModel):
+    name: str
+    kind: str = "http"                 # "http" or "container"
+    url: Optional[str] = None
+    container: Optional[str] = None
+    timeout_seconds: float = 5.0
+    unhealthy_after: int = 1
+    max_restarts: int = 3
+
+
+@app.post("/healing/targets")
+async def add_healing_target(payload: TargetCreate, token: str = Depends(require(PermissionLevel.CREATE))):
+    """Register a real target to monitor and heal."""
+    if not payload.url and not payload.container:
+        raise HTTPException(status_code=400, detail="Provide a url and/or a container")
+    target = Target(
+        name=payload.name, kind=payload.kind, url=payload.url, container=payload.container,
+        timeout_seconds=payload.timeout_seconds, unhealthy_after=payload.unhealthy_after,
+        max_restarts=payload.max_restarts,
+    )
+    app.state.healing.add_target(target)
+    return {"status": "registered", "target": target.to_dict()}
+
+
+@app.get("/healing/targets")
+async def list_healing_targets(token: str = Depends(require(PermissionLevel.READ))):
+    targets = [t.to_dict() for t in app.state.healing.targets.values()]
+    return {"targets": targets, "count": len(targets)}
+
+
+@app.delete("/healing/targets/{name}")
+async def delete_healing_target(name: str, token: str = Depends(require(PermissionLevel.DELETE))):
+    if not app.state.healing.remove_target(name):
+        raise HTTPException(status_code=404, detail=f"Target {name} not found")
+    return {"status": "removed", "name": name}
+
+
+@app.post("/healing/run")
+async def run_healing_cycle(token: str = Depends(require(PermissionLevel.EXECUTE))):
+    """Run one monitor/detect/recover cycle now and return any incidents."""
+    incidents = await app.state.healing.run_cycle()
+    return {"incidents": incidents, "count": len(incidents)}
+
+
+@app.get("/healing/incidents")
+async def list_healing_incidents(limit: int = 100, token: str = Depends(require(PermissionLevel.READ))):
+    incidents = app.state.healing.get_incidents(limit)
+    return {"incidents": incidents, "count": len(incidents)}
+
+
+@app.get("/healing/stats")
+async def healing_stats(token: str = Depends(require(PermissionLevel.READ))):
+    """Recovery success rates learned from real outcomes."""
+    return {"stats": app.state.healing.stats}
 
 
 # --- Error Handlers ---

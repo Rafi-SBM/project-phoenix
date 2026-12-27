@@ -84,7 +84,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build and start the stack
-        run: docker compose up -d --build
+        run: |
+          export DOCKER_GID=$(stat -c %g /var/run/docker.sock)
+          echo "DOCKER_GID=$DOCKER_GID" >> "$GITHUB_ENV"
+          docker compose up -d --build
 
       - name: Wait for the backend to become healthy
         run: |
@@ -105,6 +108,20 @@ jobs:
           code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/agents)
           echo "GET /agents (no token) -> $code"
           [ "$code" = "401" ] || { echo "expected 401"; exit 1; }
+
+      - name: Self-healing restarts a stopped container
+        run: |
+          TOKEN=$(curl -s -X POST "http://localhost:8000/auth/login?username=admin&password=admin_password" \
+            | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            http://localhost:8000/healing/targets \
+            -d '{"name":"web","kind":"container","container":"phoenix-target"}'
+          docker stop phoenix-target
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8000/healing/run
+          sleep 3
+          status=$(docker inspect -f '{{.State.Status}}' phoenix-target)
+          echo "target status after healing: $status"
+          [ "$status" = "running" ] || { echo "self-healing did not recover the container"; exit 1; }
 
       - name: Tear down
         if: always()
