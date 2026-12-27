@@ -5,9 +5,11 @@ FastAPI application with integrated orchestrator
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from typing import List, Dict
 from fastapi import FastAPI, Depends, HTTPException, Header
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import uvicorn
 
@@ -63,6 +65,23 @@ app = FastAPI(
     description="Distributed system with self-correction, learning, and adaptation",
     version="0.1.0",
     lifespan=lifespan
+)
+
+# --- CORS ---
+# Origins come from the CORS_ORIGINS env var (comma-separated). Defaults to the
+# local Vite dev server. We intentionally do NOT use "*" together with
+# credentials: that combination is rejected by browsers and is unsafe.
+_cors_origins = [
+    o.strip()
+    for o in os.getenv("CORS_ORIGINS", "http://localhost:5173").split(",")
+    if o.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 

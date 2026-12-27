@@ -282,24 +282,35 @@ class PostgreSQLDatabase:
     def __init__(self, dbname: str = "phoenix_db", user: str = None, host: str = "localhost", port: str = "5432"):
         import psycopg2
         import psycopg2.extras
-        
-        self.dbname = dbname
-        self.user = user or os.environ.get('USER')
-        self.host = host
-        self.port = port
+
+        # Connection settings are resolved from the environment first so the
+        # same image works locally and in containers/production:
+        #   1. DATABASE_URL (a full libpq/SQLAlchemy URL) wins if set.
+        #   2. Otherwise discrete POSTGRES_* vars, falling back to the args.
+        self.dsn = os.environ.get("DATABASE_URL")
+        self.dbname = os.environ.get("POSTGRES_DB", dbname)
+        self.user = os.environ.get("POSTGRES_USER", user or os.environ.get("USER"))
+        self.password = os.environ.get("POSTGRES_PASSWORD")
+        self.host = os.environ.get("POSTGRES_HOST", host)
+        self.port = os.environ.get("POSTGRES_PORT", port)
         self.connection = None
         self.psycopg2 = psycopg2
         self.extras = psycopg2.extras
-        
+
     async def connect(self) -> bool:
         """Connect to PostgreSQL database"""
         try:
-            self.connection = self.psycopg2.connect(
-                dbname=self.dbname,
-                user=self.user,
-                host=self.host,
-                port=self.port
-            )
+            if self.dsn:
+                # psycopg2 understands the postgresql:// URL form directly.
+                self.connection = self.psycopg2.connect(self.dsn)
+            else:
+                self.connection = self.psycopg2.connect(
+                    dbname=self.dbname,
+                    user=self.user,
+                    password=self.password,
+                    host=self.host,
+                    port=self.port,
+                )
             self.connection.autocommit = True
             print(f" Connected to PostgreSQL database: {self.dbname}")
             return True
@@ -332,7 +343,12 @@ class PostgreSQLDatabase:
     async def migrate(self):
         """Run database migrations"""
         cursor = self.connection.cursor()
-        
+
+        # Ensure the schema exists before creating tables in it. A fresh
+        # database (e.g. a brand-new container) has no 'autonomous_system'
+        # schema yet.
+        cursor.execute('CREATE SCHEMA IF NOT EXISTS autonomous_system;')
+
         # Create tables if they don't exist
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS autonomous_system.memory (

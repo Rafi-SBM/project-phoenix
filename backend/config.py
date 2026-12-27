@@ -70,7 +70,9 @@ class Settings(BaseSettings):
     API_REDOC_URL: str = "/redoc"
     
     # Security
-    CORS_ORIGINS: list = ["*"]
+    # NOTE: never combine "*" origins with credentials — browsers reject it and
+    # it defeats CORS. Set explicit origins via the CORS_ORIGINS env var.
+    CORS_ORIGINS: list = ["http://localhost:5173"]
     CORS_CREDENTIALS: bool = True
     CORS_METHODS: list = ["*"]
     CORS_HEADERS: list = ["*"]

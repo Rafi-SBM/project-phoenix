@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Optional, List
 from enum import Enum
 import hashlib
+import os
 import secrets
 import jwt
 import logging
@@ -98,7 +99,25 @@ class AuthenticationManager:
     """Manages user authentication and token generation"""
     
     def __init__(self, secret_key: str = None, token_expiration_hours: int = 24):
-        self.secret_key = secret_key or secrets.token_urlsafe(32)
+        # Resolve the JWT signing key in priority order: explicit argument,
+        # then environment (PHOENIX_SECRET_KEY / SECRET_KEY), then a random
+        # fallback. A stable key from the environment is REQUIRED in
+        # production — the random fallback invalidates every token on restart
+        # and is not shared across workers/replicas.
+        resolved = (
+            secret_key
+            or os.getenv("PHOENIX_SECRET_KEY")
+            or os.getenv("SECRET_KEY")
+        )
+        if not resolved:
+            resolved = secrets.token_urlsafe(32)
+            logger.warning(
+                "No SECRET_KEY/PHOENIX_SECRET_KEY set; generated an ephemeral "
+                "JWT signing key. Tokens will not survive a restart and are "
+                "not valid across multiple workers. Set SECRET_KEY in the "
+                "environment for any non-local deployment."
+            )
+        self.secret_key = resolved
         self.token_expiration_hours = token_expiration_hours
         self.users: Dict[str, User] = {}
         self.access_control = AccessControl()
