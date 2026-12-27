@@ -31,6 +31,35 @@ jobs:
         # Integration tests under tests/ require a live Postgres/Redis/Ollama
         # stack; they are exercised by the docker-smoke job below instead.
 
+  auth-tests:
+    name: Backend · auth tests (Postgres)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: phoenix
+          POSTGRES_PASSWORD: phoenix
+          POSTGRES_DB: phoenix
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U phoenix"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgresql://phoenix:phoenix@localhost:5432/phoenix
+      REQUIRE_AUTH: "true"
+      SECRET_KEY: ci-test-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r backend/requirements-dev.txt
+      - name: Auth enforcement tests
+        run: pytest tests/test_auth.py -q
+
   frontend-build:
     name: Frontend · build
     runs-on: ubuntu-latest
@@ -71,6 +100,12 @@ jobs:
 
       - name: Hit the health endpoint
         run: curl -fsS http://localhost:8000/health
+
+      - name: Protected endpoint rejects unauthenticated requests
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/agents)
+          echo "GET /agents (no token) -> $code"
+          [ "$code" = "401" ] || { echo "expected 401"; exit 1; }
 
       - name: Tear down
         if: always()

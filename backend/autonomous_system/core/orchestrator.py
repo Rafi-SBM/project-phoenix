@@ -102,12 +102,23 @@ class CoreOrchestrator:
             await self.db_manager.connect()
             await self.db_manager.migrate()
             
-            # Initialize default admin user
+            # Initialize default admin user. Credentials come from the
+            # environment so production can set a real password; the defaults
+            # are for local development only.
+            import os
+            admin_username = os.getenv("ADMIN_USERNAME", "admin")
+            admin_password = os.getenv("ADMIN_PASSWORD", "admin_password")
+            admin_email = os.getenv("ADMIN_EMAIL", "admin@autonomous-system.local")
+            if admin_password == "admin_password":
+                self.logger.warning(
+                    "Using the default admin password. Set ADMIN_PASSWORD in the "
+                    "environment before any non-local deployment."
+                )
             self.logger.info("Setting up default admin user...")
             admin_id = self.auth_manager.register_user(
-                username="admin",
-                email="admin@autonomous-system.local",
-                password="admin_password",  # Should be changed in production
+                username=admin_username,
+                email=admin_email,
+                password=admin_password,
                 role=UserRole.ADMIN
             )
             

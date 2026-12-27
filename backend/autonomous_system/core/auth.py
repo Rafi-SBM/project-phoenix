@@ -122,6 +122,10 @@ class AuthenticationManager:
         self.users: Dict[str, User] = {}
         self.access_control = AccessControl()
         self.valid_tokens: Dict[str, TokenData] = {}
+        # Explicitly revoked tokens. A signed, unexpired JWT is otherwise
+        # self-validating, so revocation must be tracked to actually take
+        # effect (see verify_token).
+        self.revoked_tokens: set = set()
         self.failed_login_attempts: Dict[str, int] = {}
         self.max_failed_attempts = 5
     
@@ -161,25 +165,48 @@ class AuthenticationManager:
         # Reset failed attempts
         self.failed_login_attempts[username] = 0
         user.last_login = datetime.now()
-        
-        # Generate JWT token
-        expires_at = datetime.now() + timedelta(hours=self.token_expiration_hours)
+
+        token_data = self._issue_token(user)
+        logger.info(f"User authenticated: {username}")
+        return token_data
+
+    def _issue_token(self, user: "User") -> "TokenData":
+        """Mint a signed JWT for a user and record it as valid."""
+        now = datetime.now()
+        expires_at = now + timedelta(hours=self.token_expiration_hours)
         payload = {
             'user_id': user.user_id,
             'username': user.username,
             'role': user.role.value,
-            'exp': expires_at
+            'iat': now,
+            # A unique token id guarantees distinct tokens even when two are
+            # issued within the same second (e.g. login immediately followed by
+            # refresh), so a refreshed token never collides with a revoked one.
+            'jti': secrets.token_urlsafe(8),
+            'exp': expires_at,
         }
-        
         token = jwt.encode(payload, self.secret_key, algorithm="HS256")
         token_data = TokenData(user.user_id, user.username, user.role, token, expires_at)
         self.valid_tokens[token] = token_data
-        
-        logger.info(f"User authenticated: {username}")
         return token_data
+
+    def refresh_token(self, token: str) -> Optional["TokenData"]:
+        """Validate an existing token and issue a fresh one for the same user."""
+        token_data = self.verify_token(token)
+        if not token_data:
+            return None
+        user = self.users.get(token_data.user_id)
+        if not user or not user.is_active:
+            return None
+        self.revoke_token(token)
+        new_token_data = self._issue_token(user)
+        logger.info(f"Token refreshed for {user.username}")
+        return new_token_data
     
     def verify_token(self, token: str) -> Optional[TokenData]:
         """Verify JWT token and return token data"""
+        if token in self.revoked_tokens:
+            return None
         if token not in self.valid_tokens:
             try:
                 payload = jwt.decode(token, self.secret_key, algorithms=["HS256"])
@@ -209,11 +236,15 @@ class AuthenticationManager:
         
         return token_data
     
-    def revoke_token(self, token: str):
-        """Revoke a token"""
+    def revoke_token(self, token: str) -> bool:
+        """Revoke a token so it can no longer be verified, even though its JWT
+        signature is still otherwise valid. Returns True if the token was known."""
+        self.revoked_tokens.add(token)
         if token in self.valid_tokens:
             del self.valid_tokens[token]
             logger.info(f"Token revoked")
+            return True
+        return False
     
     def get_user(self, user_id: str) -> Optional[User]:
         """Get user by ID"""

@@ -6,11 +6,12 @@ from outcomes, paired with a React dashboard for observing and driving it.
 
 > **Status — honest assessment.** This is a working prototype, not a
 > battle-tested production system. The HTTP API, the React dashboard and the
-> container stack all run and are covered by CI. The "self-healing" decision,
-> memory and learning logic runs in-process and is largely **simulated /
-> in-memory**; the PostgreSQL layer is minimal; and request authentication is
-> implemented but **not enforced by default** (see [Limitations](#limitations)).
-> Treat it as a solid foundation to build on, not a drop-in production service.
+> container stack all run and are covered by CI, and bearer-token
+> **authentication is enforced** on every mutating/protected endpoint. The
+> "self-healing" decision, memory and learning logic still runs in-process and
+> is largely **simulated / in-memory**, and the PostgreSQL layer is minimal
+> (see [Limitations](#limitations)). Treat it as a solid foundation to build
+> on, not a drop-in production service.
 
 ## Architecture
 
@@ -81,9 +82,23 @@ The ones that matter most:
 | Variable | Purpose | Default |
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL connection URL | built from `POSTGRES_*` / localhost |
-| `SECRET_KEY` | JWT signing key — **set a stable value in any real deployment** | random per process (dev only) |
+| `REQUIRE_AUTH` | enforce bearer-token auth on protected endpoints | `true` |
+| `SECRET_KEY` / `PHOENIX_SECRET_KEY` | JWT signing key — **set a stable value in any real deployment** | random per process (dev only) |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | bootstrap admin account created on first start | `admin` / `admin_password` |
 | `CORS_ORIGINS` | comma-separated allowed origins | `http://localhost:5173` |
 | `OLLAMA_HOST` | Ollama server for the LLM layer | `http://localhost:11434` |
+
+### Authenticating
+
+```bash
+# Log in to get a bearer token, then call protected endpoints with it:
+TOKEN=$(curl -s -X POST "http://localhost:8000/auth/login?username=admin&password=admin_password" | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/agents
+```
+
+Public endpoints (`/health`, `/status`, `/docs`, `/auth/login`, `/auth/token`)
+need no token; everything else returns `401` without a valid one and `403`
+when the token's role lacks the required permission.
 
 ## Testing
 
@@ -108,10 +123,10 @@ every push.
 
 Known gaps, stated plainly so they can be prioritised:
 
-- **Auth is not enforced by default.** Tokens are issued and validated, but the
-  request dependency currently falls back to a `guest` identity when no/invalid
-  token is supplied. Enforcement needs to be turned on (and the test suite
-  updated) before any exposed deployment.
+- **Role granularity is coarse.** Auth is enforced (401/403, token refresh and
+  revocation work), but only a default `admin` account is bootstrapped; there's
+  no self-service user management API yet, so non-admin roles can't be created
+  over HTTP. Token/revocation state is in-memory (lost on restart).
 - **Persistence is minimal.** The PostgreSQL layer creates a few tables and
   answers health checks, but most system state (memory, agents, learning) lives
   in process memory and is lost on restart.

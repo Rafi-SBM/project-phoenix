@@ -87,18 +87,62 @@ app.add_middleware(
 
 # --- Dependency Injection ---
 
+# Authentication enforcement. Enabled by default; set REQUIRE_AUTH=false ONLY
+# for local development or tests that don't exercise authorization.
+AUTH_ENABLED = os.getenv("REQUIRE_AUTH", "true").strip().lower() not in (
+    "0", "false", "no", "off",
+)
+
+
 async def get_token(authorization: str = Header(None)) -> str:
-    """Extract and validate token from header"""
-    # Allow health checks without auth for testing
-    # In production, uncomment the validation below
+    """Extract and verify the bearer token, returning it when valid.
+
+    Raises 401 when the token is missing, malformed, or not valid/expired.
+    When REQUIRE_AUTH is disabled, authentication is bypassed entirely.
+    """
+    if not AUTH_ENABLED:
+        if authorization:
+            parts = authorization.split()
+            if len(parts) == 2 and parts[0].lower() == "bearer":
+                return parts[1]
+        return "dev"
+
     if not authorization:
-        return "guest"  # Default guest token for testing
-    
+        raise HTTPException(
+            status_code=401,
+            detail="Missing authentication token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     parts = authorization.split()
     if len(parts) != 2 or parts[0].lower() != "bearer":
-        return "guest"  # Default guest token for testing
-    
-    return parts[1]
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid Authorization header; expected 'Bearer <token>'",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    token = parts[1]
+    if not get_orchestrator().auth_manager.verify_token(token):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return token
+
+
+def require(permission: PermissionLevel):
+    """Dependency factory: require a valid token with a specific permission.
+
+    Returns the validated token so handlers can still identify the caller.
+    """
+    async def _dependency(token: str = Depends(get_token)) -> str:
+        if AUTH_ENABLED and not get_orchestrator().verify_user_permission(token, permission):
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
+        return token
+
+    return _dependency
 
 
 # --- Health & Status Endpoints ---
@@ -408,7 +452,7 @@ async def get_messages(
 # --- LLM Integration Endpoints ---
 
 @app.get("/llm/health")
-async def llm_health_check(token: str = Depends(get_token)):
+async def llm_health_check(token: str = Depends(require(PermissionLevel.READ))):
     """Get LLM integration health status"""
     if not token:
         raise HTTPException(status_code=401, detail="Authentication required")
@@ -424,7 +468,7 @@ async def llm_health_check(token: str = Depends(get_token)):
 @app.post("/llm/analyze_error")
 async def llm_analyze_error(
     payload: dict,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.EXECUTE))
 ):
     """
     Analyze error with LLM reasoning
@@ -472,7 +516,7 @@ async def llm_explain_correction(
     error_message: str,
     strategy: str,
     result: str = None,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.EXECUTE))
 ):
     """
     Generate natural language explanation for correction decision
@@ -496,7 +540,7 @@ async def llm_explain_correction(
 @app.post("/llm/detect_patterns")
 async def llm_detect_patterns(
     errors: List[Dict] = None,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.EXECUTE))
 ):
     """
     Use LLM to detect patterns across multiple errors
@@ -520,7 +564,7 @@ async def llm_detect_patterns(
 async def llm_optimize_system(
     system_state: Dict = None,
     metrics: Dict = None,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.EXECUTE))
 ):
     """
     Get LLM recommendations for system optimization
@@ -549,7 +593,7 @@ async def llm_optimize_system(
 async def update_agent(
     agent_id: str,
     updates: Dict = None,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.UPDATE))
 ):
     """
     Update an agent with new configuration or parameters
@@ -579,7 +623,7 @@ async def update_agent(
 @app.delete("/agents/{agent_id}")
 async def delete_agent(
     agent_id: str,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.DELETE))
 ):
     """
     Delete an agent and clean up its resources
@@ -605,7 +649,7 @@ async def delete_agent(
 @app.post("/agents/{agent_id}/start")
 async def start_agent(
     agent_id: str,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.EXECUTE))
 ):
     """
     Start an agent and begin its execution
@@ -630,7 +674,7 @@ async def start_agent(
 @app.post("/agents/{agent_id}/stop")
 async def stop_agent(
     agent_id: str,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.EXECUTE))
 ):
     """
     Stop an agent and halt its execution
@@ -657,7 +701,7 @@ async def stop_agent(
 @app.delete("/memory/{memory_id}")
 async def delete_memory(
     memory_id: str,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.DELETE))
 ):
     """
     Delete a memory entry and clear associated data
@@ -685,7 +729,7 @@ async def delete_memory(
 async def list_corrections(
     agent_id: str = None,
     limit: int = 50,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.READ))
 ):
     """
     List all corrections or corrections for a specific agent
@@ -707,7 +751,7 @@ async def list_corrections(
 @app.get("/corrections/{correction_id}")
 async def get_correction(
     correction_id: str,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.READ))
 ):
     """
     Get detailed information about a specific correction
@@ -731,7 +775,7 @@ async def get_correction(
 @app.post("/corrections/{correction_id}/replay")
 async def replay_correction(
     correction_id: str,
-    token: str = Depends(get_token)
+    token: str = Depends(require(PermissionLevel.EXECUTE))
 ):
     """
     Replay a correction to reapply its changes
@@ -771,24 +815,16 @@ async def generate_token(
     """
     if not username or not password:
         raise HTTPException(status_code=400, detail="Username and password required")
-    
-    try:
-        auth_manager = AuthenticationManager()
-        token = await auth_manager.generate_token(username, password)
-        
-        if not token:
-            raise HTTPException(status_code=401, detail="Invalid credentials")
-        
-        return {
-            "access_token": token,
-            "token_type": "bearer",
-            "expires_in": 3600
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error generating token: {e}")
-        raise HTTPException(status_code=500, detail=f"Token generation failed: {str(e)}")
+
+    token_data = get_orchestrator().auth_manager.authenticate(username, password)
+    if not token_data:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    return {
+        "access_token": token_data.token,
+        "token_type": "bearer",
+        "expires_in": 3600,
+    }
 
 
 @app.post("/auth/refresh")
@@ -798,26 +834,15 @@ async def refresh_token(
     """
     Refresh an existing API token
     """
-    if token == "guest":
-        raise HTTPException(status_code=401, detail="Cannot refresh guest token")
-    
-    try:
-        auth_manager = AuthenticationManager()
-        new_token = await auth_manager.refresh_token(token)
-        
-        if not new_token:
-            raise HTTPException(status_code=401, detail="Token refresh failed")
-        
-        return {
-            "access_token": new_token,
-            "token_type": "bearer",
-            "expires_in": 3600
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error refreshing token: {e}")
-        raise HTTPException(status_code=500, detail=f"Token refresh failed: {str(e)}")
+    new_token_data = get_orchestrator().auth_manager.refresh_token(token)
+    if not new_token_data:
+        raise HTTPException(status_code=401, detail="Token refresh failed")
+
+    return {
+        "access_token": new_token_data.token,
+        "token_type": "bearer",
+        "expires_in": 3600,
+    }
 
 
 @app.delete("/auth/revoke")
@@ -827,20 +852,11 @@ async def revoke_token(
     """
     Revoke an API token and invalidate it
     """
-    if token == "guest":
-        return {"status": "guest token cannot be revoked"}
-    
-    try:
-        auth_manager = AuthenticationManager()
-        success = await auth_manager.revoke_token(token)
-        
-        return {
-            "status": "revoked" if success else "revocation failed",
-            "token_revoked": success
-        }
-    except Exception as e:
-        logger.error(f"Error revoking token: {e}")
-        raise HTTPException(status_code=500, detail=f"Token revocation failed: {str(e)}")
+    success = get_orchestrator().auth_manager.revoke_token(token)
+    return {
+        "status": "revoked" if success else "revocation failed",
+        "token_revoked": success,
+    }
 
 
 # --- Error Handlers ---
