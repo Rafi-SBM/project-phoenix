@@ -5,7 +5,9 @@ Docker needed — the engine's driver is never touched here.
 """
 import pytest
 
-from autonomous_system.core.healing import SelfHealingEngine, Target, CANDIDATES
+from autonomous_system.core.healing import (
+    SelfHealingEngine, Target, CANDIDATES, _promql_scalar,
+)
 from autonomous_system.core.observability import render_prometheus
 
 
@@ -124,6 +126,25 @@ def test_muted_and_depends_on_survive_roundtrip():
     back = Target.from_dict(t.to_dict())
     assert back.muted is True
     assert back.depends_on == ["db"]
+
+
+def test_promql_scalar_parsing():
+    vector = {"status": "success", "data": {"resultType": "vector",
+              "result": [{"metric": {}, "value": [1700000000, "42"]}]}}
+    assert _promql_scalar(vector) == 42.0
+    scalar = {"status": "success", "data": {"resultType": "scalar",
+              "result": [1700000000, "3.5"]}}
+    assert _promql_scalar(scalar) == 3.5
+    empty = {"status": "success", "data": {"resultType": "vector", "result": []}}
+    assert _promql_scalar(empty) is None
+    assert _promql_scalar({"status": "error"}) is None
+
+
+def test_metric_breach_prefers_scale():
+    e = _engine()
+    e.epsilon = 0.0
+    t = _container_target()
+    assert e.decide(t, "metric_breach") == "scale"
 
 
 def test_prometheus_exposition_shape():
