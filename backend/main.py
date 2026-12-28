@@ -1006,6 +1006,9 @@ class TargetCreate(BaseModel):
     mem_threshold: Optional[float] = None
     driver: str = "docker"
     max_replicas: int = 3
+    latency_sigma: Optional[float] = None
+    muted: bool = False
+    depends_on: Optional[List[str]] = None
 
 
 @app.post("/healing/targets")
@@ -1018,7 +1021,8 @@ async def add_healing_target(payload: TargetCreate, token: str = Depends(require
         timeout_seconds=payload.timeout_seconds, unhealthy_after=payload.unhealthy_after,
         max_restarts=payload.max_restarts, cpu_threshold=payload.cpu_threshold,
         mem_threshold=payload.mem_threshold, driver=payload.driver,
-        max_replicas=payload.max_replicas,
+        max_replicas=payload.max_replicas, latency_sigma=payload.latency_sigma,
+        muted=payload.muted, depends_on=payload.depends_on,
     )
     app.state.healing.add_target(target)
     return {"status": "registered", "target": target.to_dict()}
@@ -1037,6 +1041,27 @@ async def delete_healing_target(name: str, token: str = Depends(require(Permissi
     return {"status": "removed", "name": name}
 
 
+@app.post("/healing/targets/{name}/mute")
+async def mute_target(name: str, token: str = Depends(require(PermissionLevel.UPDATE))):
+    """Keep watching the target but stop acting on it (maintenance window)."""
+    t = app.state.healing.targets.get(name)
+    if not t:
+        raise HTTPException(status_code=404, detail=f"Target {name} not found")
+    t.muted = True
+    app.state.healing.add_target(t)
+    return {"status": "muted", "name": name}
+
+
+@app.post("/healing/targets/{name}/unmute")
+async def unmute_target(name: str, token: str = Depends(require(PermissionLevel.UPDATE))):
+    t = app.state.healing.targets.get(name)
+    if not t:
+        raise HTTPException(status_code=404, detail=f"Target {name} not found")
+    t.muted = False
+    app.state.healing.add_target(t)
+    return {"status": "unmuted", "name": name}
+
+
 @app.post("/healing/run")
 async def run_healing_cycle(token: str = Depends(require(PermissionLevel.EXECUTE))):
     """Run one monitor/detect/recover cycle now and return any incidents."""
@@ -1052,8 +1077,9 @@ async def list_healing_incidents(limit: int = 100, token: str = Depends(require(
 
 @app.get("/healing/stats")
 async def healing_stats(token: str = Depends(require(PermissionLevel.READ))):
-    """Recovery success rates learned from real outcomes."""
-    return {"stats": app.state.healing.stats}
+    """Recovery success rates and mean-time-to-recovery from real outcomes."""
+    engine = app.state.healing
+    return {"stats": engine.stats, "mttr_ms": engine.mttr_avg()}
 
 
 class WebhookCreate(BaseModel):
