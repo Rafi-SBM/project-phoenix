@@ -27,7 +27,7 @@ jobs:
         run: python -c "import main; assert main.app.routes; print('app import OK')"
 
       - name: Unit tests (no external infrastructure)
-        run: pytest tests/test_parametrized_*.py -q
+        run: pytest tests/test_parametrized_*.py tests/test_healing_policy.py -q
         # the integration tests need live postgres/redis/ollama; docker-smoke covers runtime
 
   auth-tests:
@@ -122,6 +122,25 @@ jobs:
           status=$(docker inspect -f '{{.State.Status}}' phoenix-target)
           echo "target status after healing: $status"
           [ "$status" = "running" ] || { echo "self-healing did not recover the container"; exit 1; }
+
+      - name: Prometheus metrics are exposed
+        run: |
+          TOKEN=$(curl -s -X POST "http://localhost:8000/auth/login?username=admin&password=admin_password" \
+            | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+          body=$(curl -fsS -H "Authorization: Bearer $TOKEN" http://localhost:8000/metrics/prometheus)
+          echo "$body" | grep -q '^phoenix_targets_total ' || { echo "missing prometheus metrics"; exit 1; }
+          echo "$body" | grep -q 'phoenix_policy_success_rate' || { echo "missing policy metric"; exit 1; }
+
+      - name: Webhook registers and persists
+        run: |
+          TOKEN=$(curl -s -X POST "http://localhost:8000/auth/login?username=admin&password=admin_password" \
+            | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            http://localhost:8000/healing/webhooks -d '{"name":"ci","url":"http://example.com/hook"}'
+          count=$(curl -fsS -H "Authorization: Bearer $TOKEN" http://localhost:8000/healing/webhooks \
+            | python3 -c "import sys,json;print(json.load(sys.stdin)['count'])")
+          echo "webhooks registered: $count"
+          [ "$count" -ge 1 ] || { echo "webhook not registered"; exit 1; }
 
       - name: Tear down
         if: always()
