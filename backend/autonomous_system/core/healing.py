@@ -448,6 +448,7 @@ class SelfHealingEngine:
             "outcome": outcome,
             "result_detail": result_detail,
             "recovery_time_ms": recovery_ms,
+            "severity": _severity(outcome),
             "timestamp": datetime.now().isoformat(),
         }
         self.incidents.append(incident)
@@ -561,6 +562,16 @@ async def _action_quarantine(engine, t: Target, failure: str) -> Tuple[bool, str
     driver = engine.driver_for(t)
     ok, detail = driver.stop(t.container)
     return ok, detail
+
+
+def _severity(outcome: str) -> str:
+    if outcome == "quarantined":
+        return "critical"
+    if outcome.endswith("_failed") or outcome == "driver_unavailable":
+        return "warning"
+    if outcome in ("muted", "deferred", "no_action"):
+        return "low"
+    return "info"
 
 
 def _promql_scalar(data: Dict[str, Any]) -> Optional[float]:
