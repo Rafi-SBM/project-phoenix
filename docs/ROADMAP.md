@@ -45,6 +45,18 @@ replicas, falling back to the in-process window otherwise.
 Replace the leftover chess client with a real client: log in for a JWT, then
 drive and watch the healing loop — targets, incidents, stats — live.
 
+## Round 2 — delivered
+- Latency-baseline anomaly detection (`slow`) against each target's own history.
+- Incident timing: recovery time per incident and mean-time-to-recovery per failure.
+- Maintenance windows: mute a target to watch it without acting.
+- Dependency-aware healing: heal a dependency first, defer the dependent.
+
+## Next
+- External telemetry as a detection source (PromQL query against a scraper).
+- Shipped observability stack (Prometheus + Grafana provisioning).
+- Image history per target for rollback to an arbitrary prior version.
+- Console views for webhooks, policy and MTTR.
+
 ## Verification
 Each slice is checked against the running stack on Colima before it lands:
 registered target, induced failure, observed recovery, inspected persistence.

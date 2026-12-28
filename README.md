@@ -20,24 +20,31 @@ The engine watches registered targets and recovers them on its own:
    latency) and/or a container (running state, healthcheck, and live CPU/memory
    off `docker stats`).
 2. **Detect** — flags real failures: `down`, `unhealthy`, `timeout`, `http_5xx`,
-   `missing`, plus `high_cpu`/`high_memory` when a target sets a threshold.
+   `missing`, `high_cpu`/`high_memory` when a target sets a threshold, and `slow`
+   when a response exceeds the target's own rolling latency baseline.
 3. **Recover** — runs a real action chosen from what has worked before: restart,
    recreate (rebuild from the known-good image), rollback, scale (run a replica),
    or quarantine when a target keeps flapping. Every action touches live
    infrastructure through a driver (Docker by default; a Kubernetes driver is
    there for clusters). The result is re-checked before the incident is closed.
-4. **Learn** — records every incident and keeps an epsilon-greedy policy of the
-   success rate per `failure|action`, persisted in Postgres and exposed at
+4. **Learn** — records every incident with how long recovery took, keeps an
+   epsilon-greedy policy of the success rate per `failure|action` (persisted in
+   Postgres), and tracks mean-time-to-recovery per failure. Both at
    `/healing/stats`.
 
+A target can be **muted** for a maintenance window (watched but not acted on),
+and can declare **dependencies** so the engine heals a dependency first and
+defers the dependent until it's back.
+
 A background loop runs every `HEALING_INTERVAL_SECONDS` (default 15). Incidents
-fan out to any registered webhook (Slack-shaped payload), and the loop's state
-and policy are scrapeable at `/metrics/prometheus`. Endpoints:
+fan out to any registered webhook (Slack-shaped payload), and the loop's state,
+policy and MTTR are scrapeable at `/metrics/prometheus`. Endpoints:
 `POST/GET /healing/targets`, `DELETE /healing/targets/{name}`,
+`POST /healing/targets/{name}/mute` and `/unmute`,
 `POST /healing/run` (one cycle now), `GET /healing/incidents`, `GET /healing/stats`,
 `POST/GET /healing/webhooks`, `DELETE /healing/webhooks/{name}`,
 `GET /metrics/prometheus`. A target can carry `cpu_threshold`, `mem_threshold`,
-`driver` and `max_replicas`.
+`latency_sigma`, `driver`, `max_replicas`, `muted` and `depends_on`.
 
 ```bash
 # register the demo container, kill it, watch the system bring it back
