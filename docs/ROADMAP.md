@@ -57,10 +57,13 @@ drive and watch the healing loop — targets, incidents, stats — live.
 - Scrape-friendly metrics endpoint (`METRICS_PUBLIC`).
 - Console panels for webhooks, policy and MTTR, with per-target mute.
 
+## Round 4 — delivered
+- Alert routing: per-webhook severity floor and failure filter, with a dedupe
+  window so a flapping target doesn't spam.
+
 ## Next
 - Image history per target for rollback to an arbitrary prior version.
 - Cloud-provider metric sources beyond a Prometheus scraper.
-- Codify alert routing (per-severity webhooks, dedupe windows).
 
 ## Verification
 Each slice is checked against the running stack on Colima before it lands:

@@ -38,8 +38,10 @@ and can declare **dependencies** so the engine heals a dependency first and
 defers the dependent until it's back.
 
 A background loop runs every `HEALING_INTERVAL_SECONDS` (default 15). Incidents
-fan out to any registered webhook (Slack-shaped payload), and the loop's state,
-policy and MTTR are scrapeable at `/metrics/prometheus`. Endpoints:
+fan out to registered webhooks (Slack-shaped payload); each webhook can filter by
+minimum severity (`low`/`info`/`warning`/`critical`) and by failure kind, and
+repeats of the same incident are suppressed within a dedupe window. The loop's
+state, policy and MTTR are scrapeable at `/metrics/prometheus`. Endpoints:
 `POST/GET /healing/targets`, `DELETE /healing/targets/{name}`,
 `POST /healing/targets/{name}/mute` and `/unmute`,
 `POST /healing/run` (one cycle now), `GET /healing/incidents`, `GET /healing/stats`,
