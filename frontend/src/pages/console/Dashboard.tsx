@@ -1,163 +1,280 @@
+import { useState } from "react";
 import { motion } from "framer-motion";
-import { useEffect, useRef, useState } from "react";
-import { 
-  Bot, 
-  Shield, 
-  Clock, 
-  Cpu,
-  HardDrive,
-  TrendingUp,
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
   Activity,
-  GitBranch,
-  PlusCircle,
-  Zap,
-  CheckCircle2,
   AlertTriangle,
+  Box,
+  CheckCircle2,
+  Globe,
+  Loader2,
   Play,
-  ExternalLink,
-  Radio,
+  Plus,
+  Server,
+  Trash2,
 } from "lucide-react";
+import {
+  addTarget,
+  deleteTarget,
+  getIncidents,
+  getStats,
+  getTargets,
+  runCycle,
+  type NewTarget,
+  type TargetKind,
+} from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  Legend,
-  AreaChart,
-  Area
-} from "recharts";
-import { LiveActivityFeed } from "@/components/console/LiveActivityFeed";
-import { LiveIncidentStream } from "@/components/console/LiveIncidentStream";
-import { useLiveMetrics, useRealtimeChartData } from "@/hooks/useRealtimeData";
-import { useUser } from "@clerk/clerk-react";
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
-const WS_BACKEND = "ws://localhost:8000/ws";
+const POLL_MS = 4000;
 
-// Connects to backend WebSocket — streams live fault/heal events from any connected agent
-type GameLogEntry = {
-  id: number;
-  time: string;
-  type: "anomaly" | "correction" | "move" | "start" | "stop" | "info";
-  summary: string;
-  code?: string;
+const statusTone = (status: string | null) => {
+  const s = (status ?? "").toLowerCase();
+  if (s.includes("healthy") || s === "ok" || s === "up") return "text-green-400 bg-green-500/10";
+  if (s.includes("unhealthy") || s.includes("down") || s.includes("fail")) return "text-rose-400 bg-rose-500/10";
+  if (s.includes("recover") || s.includes("heal")) return "text-amber-400 bg-amber-500/10";
+  return "text-muted-foreground bg-muted/40";
 };
 
-const useAgentEventLog = () => {
-  const [entries, setEntries] = useState<GameLogEntry[]>([]);
-  const [connected, setConnected] = useState(false);
-  const wsRef = useRef<WebSocket | null>(null);
-  const idRef = useRef(0);
+const outcomeTone = (outcome: string) => {
+  const o = outcome.toLowerCase();
+  if (o.includes("success") || o.includes("recovered") || o.includes("healthy")) return "text-green-400";
+  if (o.includes("fail") || o.includes("error")) return "text-rose-400";
+  return "text-amber-400";
+};
 
-  useEffect(() => {
-    const connect = () => {
-      try {
-        const ws = new WebSocket(WS_BACKEND);
-        wsRef.current = ws;
+const emptyForm: NewTarget = {
+  name: "",
+  kind: "http",
+  url: "",
+  container: "",
+  timeout_seconds: 5,
+  unhealthy_after: 2,
+  max_restarts: 3,
+};
 
-        ws.onopen = () => setConnected(true);
-        ws.onclose = () => {
-          setConnected(false);
-          setTimeout(connect, 5000);
-        };
-        ws.onerror = () => { ws.close(); };
+const AddTargetForm = () => {
+  const qc = useQueryClient();
+  const [form, setForm] = useState<NewTarget>(emptyForm);
 
-        ws.onmessage = (e) => {
-          try {
-            const data = JSON.parse(e.data);
-            const type_raw: string = data.type ?? data.event ?? "";
-            let type: GameLogEntry["type"] = "info";
-            let summary = "";
-            let code: string | undefined;
+  const mutation = useMutation({
+    mutationFn: (payload: NewTarget) => addTarget(payload),
+    onSuccess: (res) => {
+      toast.success(`Target "${res.target.name}" registered`);
+      setForm(emptyForm);
+      qc.invalidateQueries({ queryKey: ["targets"] });
+    },
+    onError: (err: Error) => toast.error(err.message || "Failed to add target"),
+  });
 
-            if (type_raw === "anomaly_detected" || type_raw === "injection_confirmed") {
-              type = "anomaly";
-              const label = data.injection_type ?? data.anomaly_type ?? "UNKNOWN_FAULT";
-              code = `ERR::0x${Math.floor(Math.random() * 0xFFFFFFFF).toString(16).toUpperCase().padStart(8, "0")}`;
-              summary = `Fault detected — ${String(label).replaceAll("_", " ")} [${code}]`;
-            } else if (type_raw === "correction") {
-              type = "correction";
-              summary = `Correction applied — ${String(data.explanation ?? "anomaly resolved")}`;
-            } else if (type_raw === "healed") {
-              type = "correction";
-              const ms = data.recovery_time_ms ? ` in ${data.recovery_time_ms}ms` : "";
-              summary = `Self-healed${ms} — system restored`;
-            } else if (type_raw === "incident") {
-              type = "info";
-              summary = String(data.message ?? "Healing step");
-            } else if (type_raw === "game_started") {
-              type = "start"; summary = "Agent session started";
-            } else if (type_raw === "game_over" || type_raw === "reset") {
-              type = "stop"; summary = "Agent session ended";
-            } else {
-              return; // skip moves / thinking / metrics — too noisy
-            }
-
-            const now = new Date();
-            const time = `${now.getHours().toString().padStart(2,"0")}:${now.getMinutes().toString().padStart(2,"0")}:${now.getSeconds().toString().padStart(2,"0")}`;
-            setEntries(prev => [{ id: ++idRef.current, time, type, summary, code }, ...prev].slice(0, 60));
-          } catch { /* ignore malformed */ }
-        };
-      } catch { /* ignore if ws unavailable */ }
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const payload: NewTarget = {
+      name: form.name.trim(),
+      kind: form.kind,
+      timeout_seconds: form.timeout_seconds,
+      unhealthy_after: form.unhealthy_after,
+      max_restarts: form.max_restarts,
     };
+    if (form.kind === "http") payload.url = form.url?.trim();
+    else payload.container = form.container?.trim();
+    mutation.mutate(payload);
+  };
 
-    connect();
-    return () => { wsRef.current?.close(); };
-  }, []);
-
-  return { entries, connected };
-};
-
-const iconForType = (type: GameLogEntry["type"]) => {
-  switch (type) {
-    case "anomaly": return <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />;
-    case "correction": return <CheckCircle2 className="h-3.5 w-3.5 text-green-400 shrink-0" />;
-    case "start": return <Play className="h-3.5 w-3.5 text-primary shrink-0" />;
-    case "stop": return <Shield className="h-3.5 w-3.5 text-rose-400 shrink-0" />;
-    case "move": return <Zap className="h-3.5 w-3.5 text-blue-400 shrink-0" />;
-    default: return <Activity className="h-3.5 w-3.5 text-muted-foreground shrink-0" />;
-  }
-};
-
-const AgentEventLog = ({ entries, connected }: { entries: GameLogEntry[]; connected: boolean }) => {
   return (
-    <Card className="bg-card border-border h-full flex flex-col">
-      <CardHeader className="flex flex-row items-center justify-between pb-2">
-        <div>
-          <CardTitle className="text-lg flex items-center gap-2">
-            <Shield className="h-5 w-5 text-primary" />
-            Agent Event Log
-          </CardTitle>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Live fault detections &amp; self-healing events from connected agents
-          </p>
-        </div>
-        <Badge variant="outline" className="text-xs shrink-0">
-          <span className={`h-1.5 w-1.5 rounded-full mr-1.5 ${connected ? "bg-green-500 animate-pulse" : "bg-muted-foreground"}`} />
-          {connected ? "Connected" : "Offline"}
-        </Badge>
+    <Card className="bg-card border-border">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-lg flex items-center gap-2">
+          <Plus className="h-5 w-5 text-primary" />
+          Register target
+        </CardTitle>
       </CardHeader>
-      <CardContent className="flex-1 overflow-hidden p-0">
-        {entries.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-40 text-muted-foreground text-sm gap-2 px-4 text-center">
-            <Shield className="h-8 w-8 opacity-20" />
-            <p>No events yet. Add your agents, start a session, and inject faults — self-healing events will stream here in real time.</p>
+      <CardContent>
+        <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
+          <div className="space-y-1.5 md:col-span-2">
+            <Label htmlFor="t-name">Name</Label>
+            <Input
+              id="t-name"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="api-gateway"
+              required
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label>Kind</Label>
+            <Select
+              value={form.kind}
+              onValueChange={(v) => setForm({ ...form, kind: v as TargetKind })}
+            >
+              <SelectTrigger>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="http">HTTP</SelectItem>
+                <SelectItem value="container">Container</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className="space-y-1.5 md:col-span-3">
+            {form.kind === "http" ? (
+              <>
+                <Label htmlFor="t-url">URL</Label>
+                <Input
+                  id="t-url"
+                  value={form.url}
+                  onChange={(e) => setForm({ ...form, url: e.target.value })}
+                  placeholder="http://localhost:3000/health"
+                  required
+                />
+              </>
+            ) : (
+              <>
+                <Label htmlFor="t-container">Container</Label>
+                <Input
+                  id="t-container"
+                  value={form.container}
+                  onChange={(e) => setForm({ ...form, container: e.target.value })}
+                  placeholder="my-service"
+                  required
+                />
+              </>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="t-timeout">Timeout (s)</Label>
+            <Input
+              id="t-timeout"
+              type="number"
+              min={1}
+              value={form.timeout_seconds}
+              onChange={(e) => setForm({ ...form, timeout_seconds: Number(e.target.value) })}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="t-unhealthy">Unhealthy after</Label>
+            <Input
+              id="t-unhealthy"
+              type="number"
+              min={1}
+              value={form.unhealthy_after}
+              onChange={(e) => setForm({ ...form, unhealthy_after: Number(e.target.value) })}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="t-restarts">Max restarts</Label>
+            <Input
+              id="t-restarts"
+              type="number"
+              min={0}
+              value={form.max_restarts}
+              onChange={(e) => setForm({ ...form, max_restarts: Number(e.target.value) })}
+            />
+          </div>
+
+          <div className="md:col-span-3 flex md:justify-end">
+            <Button type="submit" disabled={mutation.isPending} className="w-full md:w-auto">
+              {mutation.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Add target
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
+  );
+};
+
+const TargetsCard = () => {
+  const qc = useQueryClient();
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["targets"],
+    queryFn: getTargets,
+    refetchInterval: POLL_MS,
+  });
+
+  const del = useMutation({
+    mutationFn: (name: string) => deleteTarget(name),
+    onSuccess: (res) => {
+      toast.success(`Removed "${res.name}"`);
+      qc.invalidateQueries({ queryKey: ["targets"] });
+    },
+    onError: (err: Error) => toast.error(err.message || "Failed to remove target"),
+  });
+
+  const targets = data?.targets ?? [];
+
+  return (
+    <Card className="bg-card border-border">
+      <CardHeader className="flex flex-row items-center justify-between pb-2">
+        <CardTitle className="text-lg flex items-center gap-2">
+          <Server className="h-5 w-5 text-primary" />
+          Targets
+        </CardTitle>
+        <Badge variant="outline" className="text-xs">{targets.length} monitored</Badge>
+      </CardHeader>
+      <CardContent className="p-0">
+        {isLoading ? (
+          <div className="flex items-center justify-center py-10 text-muted-foreground text-sm gap-2">
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading targets…
+          </div>
+        ) : isError ? (
+          <div className="py-10 text-center text-sm text-rose-400">Could not reach the backend.</div>
+        ) : targets.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-10 text-muted-foreground text-sm gap-2 px-4 text-center">
+            <Server className="h-8 w-8 opacity-20" />
+            <p>No targets yet. Register an HTTP endpoint or a container above to start monitoring.</p>
           </div>
         ) : (
-          <div className="overflow-y-auto max-h-80 divide-y divide-border">
-            {entries.map(entry => (
-              <div key={entry.id} className="flex items-start gap-2.5 px-4 py-2.5 hover:bg-muted/20 transition-colors">
-                <div className="mt-0.5">{iconForType(entry.type)}</div>
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs text-foreground leading-snug">{entry.summary}</p>
-                  {entry.code && (
-                    <code className="text-[10px] text-amber-400/70 font-mono">{entry.code}</code>
+          <div className="divide-y divide-border">
+            {targets.map((t) => (
+              <div key={t.name} className="flex items-center gap-3 px-4 py-3 hover:bg-muted/20 transition-colors">
+                <div className="h-9 w-9 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
+                  {t.kind === "http" ? (
+                    <Globe className="h-4 w-4 text-primary" />
+                  ) : (
+                    <Box className="h-4 w-4 text-primary" />
                   )}
                 </div>
-                <span className="text-[10px] text-muted-foreground font-mono shrink-0">{entry.time}</span>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-medium truncate">{t.name}</span>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${statusTone(t.last_status)}`}>
+                      {t.last_status ?? "unchecked"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground truncate font-mono">
+                    {t.kind === "http" ? t.url : t.container}
+                    {t.last_detail ? ` — ${t.last_detail}` : ""}
+                  </p>
+                </div>
+                <div className="text-right shrink-0 hidden sm:block">
+                  <p className="text-xs text-muted-foreground">restarts</p>
+                  <p className="text-sm font-semibold">{t.restarts}/{t.max_restarts}</p>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-8 w-8 text-muted-foreground hover:text-rose-400"
+                  onClick={() => del.mutate(t.name)}
+                  disabled={del.isPending}
+                  aria-label={`Delete ${t.name}`}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
               </div>
             ))}
           </div>
@@ -167,328 +284,176 @@ const AgentEventLog = ({ entries, connected }: { entries: GameLogEntry[]; connec
   );
 };
 
+const IncidentsCard = () => {
+  const { data, isLoading } = useQuery({
+    queryKey: ["incidents"],
+    queryFn: () => getIncidents(100),
+    refetchInterval: POLL_MS,
+  });
+  const incidents = data?.incidents ?? [];
 
-
-// Minimal KPI card
-const KPICard = ({ 
-  title, 
-  value, 
-  icon: Icon, 
-  delay,
-  isEmpty = false
-}: { 
-  title: string; 
-  value: string | number; 
-  icon: React.ElementType;
-  delay: number;
-  isEmpty?: boolean;
-}) => (
-  <motion.div
-    initial={{ opacity: 0, y: 20 }}
-    animate={{ opacity: 1, y: 0 }}
-    transition={{ duration: 0.5, delay }}
-  >
-    <Card className="bg-card border-border hover:border-primary/30 transition-colors">
-      <CardContent className="p-6">
-        <div className="flex items-start justify-between">
-          <div className="space-y-2">
-            <p className="text-sm text-muted-foreground">{title}</p>
-            <motion.p 
-              key={String(value)}
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className={`text-3xl font-bold ${isEmpty ? "text-muted-foreground/40" : ""}`}
-            >
-              {isEmpty ? "—" : value}
-            </motion.p>
-            {isEmpty && <p className="text-xs text-muted-foreground/60">Connect agents to see data</p>}
+  return (
+    <Card className="bg-card border-border h-full flex flex-col">
+      <CardHeader className="flex flex-row items-center justify-between pb-2">
+        <CardTitle className="text-lg flex items-center gap-2">
+          <AlertTriangle className="h-5 w-5 text-primary" />
+          Incident stream
+        </CardTitle>
+        <Badge variant="outline" className="text-xs">{incidents.length}</Badge>
+      </CardHeader>
+      <CardContent className="p-0 flex-1 overflow-hidden">
+        {isLoading ? (
+          <div className="flex items-center justify-center py-10 text-muted-foreground text-sm gap-2">
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading…
           </div>
-          <div className="h-12 w-12 rounded-xl bg-primary/10 flex items-center justify-center">
-            <Icon className="h-6 w-6 text-primary" />
+        ) : incidents.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-10 text-muted-foreground text-sm gap-2 px-4 text-center">
+            <CheckCircle2 className="h-8 w-8 opacity-20" />
+            <p>No incidents recorded. Run a cycle to monitor and recover your targets.</p>
           </div>
-        </div>
+        ) : (
+          <div className="overflow-y-auto max-h-[22rem] divide-y divide-border">
+            {incidents.map((inc) => (
+              <div key={inc.id} className="px-4 py-2.5 hover:bg-muted/20 transition-colors">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium truncate">{inc.target}</span>
+                  <span className="text-[10px] text-muted-foreground font-mono shrink-0">
+                    {new Date(inc.timestamp).toLocaleTimeString()}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground leading-snug">
+                  <span className="text-rose-400">{inc.failure}</span>
+                  {" → "}
+                  <span className="text-foreground">{inc.action}</span>
+                  {" → "}
+                  <span className={outcomeTone(inc.outcome)}>{inc.outcome}</span>
+                </p>
+                {inc.result_detail && (
+                  <p className="text-[11px] text-muted-foreground/70 font-mono mt-0.5 truncate">{inc.result_detail}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </CardContent>
     </Card>
-  </motion.div>
-);
+  );
+};
 
+const StatsCard = () => {
+  const { data, isLoading } = useQuery({
+    queryKey: ["stats"],
+    queryFn: getStats,
+    refetchInterval: POLL_MS,
+  });
+  const entries = Object.entries(data?.stats ?? {});
+
+  return (
+    <Card className="bg-card border-border h-full flex flex-col">
+      <CardHeader className="flex flex-row items-center justify-between pb-2">
+        <CardTitle className="text-lg flex items-center gap-2">
+          <Activity className="h-5 w-5 text-primary" />
+          Learned stats
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="p-0 flex-1 overflow-hidden">
+        {isLoading ? (
+          <div className="flex items-center justify-center py-10 text-muted-foreground text-sm gap-2">
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading…
+          </div>
+        ) : entries.length === 0 ? (
+          <div className="flex flex-col items-center justify-center py-10 text-muted-foreground text-sm gap-2 px-4 text-center">
+            <Activity className="h-8 w-8 opacity-20" />
+            <p>No recovery stats yet. They build up as the loop learns which actions work.</p>
+          </div>
+        ) : (
+          <div className="overflow-y-auto max-h-[22rem] divide-y divide-border">
+            {entries.map(([key, stat]) => {
+              const rate = stat.attempts > 0 ? (stat.successes / stat.attempts) * 100 : 0;
+              return (
+                <div key={key} className="px-4 py-2.5">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-xs font-mono truncate">{key}</span>
+                    <span className="text-xs font-semibold shrink-0">{rate.toFixed(0)}%</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                    <div className="h-full bg-primary" style={{ width: `${rate}%` }} />
+                  </div>
+                  <p className="text-[10px] text-muted-foreground mt-1">
+                    {stat.successes}/{stat.attempts} successful
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+};
 
 export const Dashboard = () => {
-  const metrics = useLiveMetrics();
-  const { chartData } = useRealtimeChartData();
-  const { user, isLoaded } = useUser();
-  const { entries: logEntries, connected: backendConnected } = useAgentEventLog();
+  const qc = useQueryClient();
 
-  const isConnectedUser = isLoaded && !!user;
-  const displayName = user?.firstName || user?.emailAddresses?.[0]?.emailAddress || "User";
+  const cycle = useMutation({
+    mutationFn: runCycle,
+    onSuccess: (res) => {
+      toast.success(
+        res.count > 0
+          ? `Cycle complete — ${res.count} incident${res.count === 1 ? "" : "s"} handled`
+          : "Cycle complete — all targets healthy"
+      );
+      qc.invalidateQueries({ queryKey: ["targets"] });
+      qc.invalidateQueries({ queryKey: ["incidents"] });
+      qc.invalidateQueries({ queryKey: ["stats"] });
+    },
+    onError: (err: Error) => toast.error(err.message || "Cycle failed"),
+  });
 
-  // Show as "live" when backend is connected and streaming events from chess testbed
-  const hasAgents = metrics.activeAgents > 0 || (backendConnected && logEntries.length > 0);
+  const { data: targetsData } = useQuery({
+    queryKey: ["targets"],
+    queryFn: getTargets,
+    refetchInterval: POLL_MS,
+  });
+  const live = (targetsData?.count ?? 0) > 0;
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-4 flex-wrap">
         <div>
-          <h1 className="text-2xl font-bold">
-            {isConnectedUser ? `Welcome back, ${displayName}` : "Dashboard"}
-          </h1>
+          <h1 className="text-2xl font-bold">Self-healing console</h1>
           <p className="text-muted-foreground">
-            {hasAgents
-              ? "Live agent monitoring \u2022 Phoenix AI active"
-              : "Connect your first agent to start monitoring"}
+            Monitor targets, trigger recovery cycles, and watch the loop learn.
           </p>
         </div>
-        <Badge variant="outline" className="text-xs">
-          <span className={`h-1.5 w-1.5 rounded-full mr-1.5 ${hasAgents ? "bg-green-500 animate-pulse" : "bg-muted-foreground"}`} />
-          {hasAgents ? "Live" : "Idle"}
-        </Badge>
+        <div className="flex items-center gap-3">
+          <Badge variant="outline" className="text-xs">
+            <span className={`h-1.5 w-1.5 rounded-full mr-1.5 ${live ? "bg-green-500 animate-pulse" : "bg-muted-foreground"}`} />
+            {live ? "Monitoring" : "Idle"}
+          </Badge>
+          <Button onClick={() => cycle.mutate()} disabled={cycle.isPending}>
+            {cycle.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Play className="h-4 w-4 mr-2" />}
+            Run cycle now
+          </Button>
+        </div>
       </div>
 
-      {/* Empty state banner — shows connection steps */}
-      {!hasAgents && isConnectedUser && (
-        <motion.div
-          initial={{ opacity: 0, y: -8 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="p-5 rounded-xl border border-dashed border-primary/30 bg-primary/5"
-        >
-          <div className="flex items-start justify-between gap-4 flex-wrap">
-            <div className="flex items-start gap-3">
-              <div className="h-10 w-10 rounded-lg bg-primary/10 flex items-center justify-center mt-0.5 shrink-0">
-                <Bot className="h-5 w-5 text-primary" />
-              </div>
-              <div>
-                <p className="font-medium">No agents connected yet</p>
-                <p className="text-sm text-muted-foreground mb-3">
-                  Follow these steps to see live fault detection &amp; self-healing events on this dashboard:
-                </p>
-                <div className="flex flex-col gap-1.5 text-sm">
-                  <div className="flex items-center gap-2">
-                    <span className="h-5 w-5 rounded-full bg-primary/20 text-primary text-xs flex items-center justify-center font-bold shrink-0">1</span>
-                    <span className="text-muted-foreground">Go to <a href="/console/agents" className="text-primary hover:underline">Agents</a> and add an agent (name it anything — Planner, Monitor, etc.)</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="h-5 w-5 rounded-full bg-primary/20 text-primary text-xs flex items-center justify-center font-bold shrink-0">2</span>
-                    <span className="text-muted-foreground">Start the backend: <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono">python src/backend/chess_app.py</code></span>
-                    {backendConnected && <span className="text-green-400 text-xs font-medium">✓ Connected</span>}
-                    {!backendConnected && <span className="text-muted-foreground/60 text-xs">(offline)</span>}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="h-5 w-5 rounded-full bg-primary/20 text-primary text-xs flex items-center justify-center font-bold shrink-0">3</span>
-                    <span className="text-muted-foreground">Open the Chess Testbed → inject faults → events stream here automatically</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div className="flex gap-2 flex-wrap">
-              <a href="/console/agents">
-                <button className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary/10 text-primary text-sm font-medium hover:bg-primary/20 transition-colors">
-                  <PlusCircle className="h-4 w-4" />
-                  Add Agent
-                </button>
-              </a>
-              <a href="http://localhost:8081" target="_blank" rel="noreferrer">
-                <button className={`flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  backendConnected
-                    ? "bg-green-500/10 text-green-400 hover:bg-green-500/20 border border-green-500/20"
-                    : "bg-muted/50 text-muted-foreground cursor-not-allowed"
-                }`}>
-                  <ExternalLink className="h-4 w-4" />
-                  Launch Chess Testbed
-                </button>
-              </a>
-            </div>
-          </div>
-        </motion.div>
-      )}
-
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KPICard title="Active Agents"    value={metrics.activeAgents}   icon={Bot}      delay={0}    isEmpty={!hasAgents} />
-        <KPICard title="Self-Healed (24h)" value={metrics.incidentsToday} icon={Shield}   delay={0.1}  isEmpty={!hasAgents} />
-        <KPICard title="Success Rate"     value={metrics.successRate > 0 ? `${metrics.successRate.toFixed(1)}%` : "0%"} icon={TrendingUp} delay={0.2} isEmpty={!hasAgents} />
-        <KPICard title="Avg Response"     value={metrics.avgResponseTime > 0 ? `${metrics.avgResponseTime.toFixed(1)}s` : "0s"} icon={Clock} delay={0.3} isEmpty={!hasAgents} />
-      </div>
-
-      {/* System Health */}
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5, delay: 0.35 }}
-      >
-        <Card className="bg-card border-border">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-lg flex items-center gap-2">
-              <Activity className="h-5 w-5 text-primary" />
-              System Health
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {hasAgents ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="flex items-center gap-3 p-3 rounded-lg bg-muted/30">
-                  <div className="h-10 w-10 rounded-lg bg-green-500 flex items-center justify-center">
-                    <Cpu className="h-5 w-5 text-white" />
-                  </div>
-                  <div className="flex-1">
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-sm font-medium">CPU Usage</span>
-                      <span className="text-sm font-bold">{metrics.cpuUsage.toFixed(0)}%</span>
-                    </div>
-                    <Progress value={metrics.cpuUsage} className="h-1.5" />
-                  </div>
-                </div>
-                <div className="flex items-center gap-3 p-3 rounded-lg bg-muted/30">
-                  <div className="h-10 w-10 rounded-lg bg-green-500 flex items-center justify-center">
-                    <HardDrive className="h-5 w-5 text-white" />
-                  </div>
-                  <div className="flex-1">
-                    <div className="flex items-center justify-between mb-1">
-                      <span className="text-sm font-medium">Memory Usage</span>
-                      <span className="text-sm font-bold">{metrics.memoryUsage.toFixed(0)}%</span>
-                    </div>
-                    <Progress value={metrics.memoryUsage} className="h-1.5" />
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="flex flex-col items-center justify-center py-10 text-muted-foreground text-sm">
-                <Activity className="h-8 w-8 mb-2 opacity-20" />
-                <p>No agent health data available yet</p>
-              </div>
-            )}
-          </CardContent>
-        </Card>
+      <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4 }}>
+        <AddTargetForm />
       </motion.div>
 
-      {/* Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Area Chart - Live Incidents */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.4 }}
-          className="lg:col-span-2"
-        >
-          <Card className="bg-card border-border">
-            <CardHeader className="flex flex-row items-center justify-between">
-              <CardTitle className="text-lg">Incidents vs Time</CardTitle>
-              <Badge variant="outline" className="text-xs">
-                <span className={`h-1.5 w-1.5 rounded-full mr-1.5 ${hasAgents ? "bg-green-500 animate-pulse" : "bg-muted-foreground"}`} />
-                {hasAgents ? "Real-time" : "Awaiting agents"}
-              </Badge>
-            </CardHeader>
-            <CardContent>
-              <div className="h-[300px]">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={chartData}>
-                    <defs>
-                      <linearGradient id="incidentGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="hsl(25, 95%, 53%)" stopOpacity={0.3}/>
-                        <stop offset="95%" stopColor="hsl(25, 95%, 53%)" stopOpacity={0}/>
-                      </linearGradient>
-                      <linearGradient id="resolvedGradient" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="hsl(142, 76%, 45%)" stopOpacity={0.3}/>
-                        <stop offset="95%" stopColor="hsl(142, 76%, 45%)" stopOpacity={0}/>
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="hsl(0, 0%, 20%)" />
-                    <XAxis dataKey="time" stroke="hsl(30, 10%, 60%)" fontSize={12} />
-                    <YAxis stroke="hsl(30, 10%, 60%)" fontSize={12} />
-                    <Tooltip contentStyle={{ backgroundColor: "hsl(0, 0%, 10%)", border: "1px solid hsl(0, 0%, 20%)", borderRadius: "8px" }} />
-                    <Legend />
-                    <Area type="monotone" dataKey="incidents" stroke="hsl(25, 95%, 53%)" strokeWidth={2} fill="url(#incidentGradient)" name="Incidents" />
-                    <Area type="monotone" dataKey="resolved" stroke="hsl(142, 76%, 45%)" strokeWidth={2} fill="url(#resolvedGradient)" name="Resolved" />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            </CardContent>
-          </Card>
-        </motion.div>
+      <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, delay: 0.1 }}>
+        <TargetsCard />
+      </motion.div>
 
-        {/* Quick Actions / Empty State */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.5 }}
-        >
-          <Card className="bg-card border-border h-full">
-            <CardHeader>
-              <CardTitle className="text-lg">Quick Actions</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {[
-                { label: "Build Agent", desc: "Create and configure a custom agent", href: "/console/builder", icon: Bot },
-                { label: "View Agents", desc: "Manage your deployed agents", href: "/console/agents", icon: Activity },
-                { label: "Pipelines", desc: "Configure agent pipelines", href: "/console/pipelines", icon: GitBranch },
-                { label: "Chess Testbed", desc: "Open the live fault-injection testbed", href: "http://localhost:8081", icon: Radio, external: true },
-              ].map((a) => (
-                <a key={a.label} href={a.href} target={'external' in a && a.external ? '_blank' : undefined} rel={'external' in a && a.external ? 'noreferrer' : undefined} className="flex items-center gap-3 p-3 rounded-lg bg-muted/30 border border-border hover:border-primary/30 transition-colors group">
-                  <div className="h-9 w-9 rounded-lg bg-primary/10 flex items-center justify-center flex-shrink-0 group-hover:bg-primary/20 transition-colors">
-                    <a.icon className="h-4 w-4 text-primary" />
-                  </div>
-                  <div className="flex-1">
-                    <p className="text-sm font-medium">{a.label}</p>
-                    <p className="text-xs text-muted-foreground">{a.desc}</p>
-                  </div>
-                </a>
-              ))}
-            </CardContent>
-          </Card>
-        </motion.div>
-      </div>
-
-      {/* Bottom Row */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Live Activity Feed */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.6 }}
-        >
-          <Card className="bg-card border-border h-full">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-lg">Live Activity</CardTitle>
-              <Badge variant="outline" className="text-xs">
-                <span className={`h-1.5 w-1.5 rounded-full mr-1.5 ${hasAgents ? "bg-green-500 animate-pulse" : "bg-muted-foreground"}`} />
-                {hasAgents ? "Streaming" : "Idle"}
-              </Badge>
-            </CardHeader>
-            <CardContent className="p-0">
-              <LiveActivityFeed maxItems={6} />
-            </CardContent>
-          </Card>
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, delay: 0.15 }}>
+          <IncidentsCard />
         </motion.div>
-
-        {/* Live Incident Stream */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.7 }}
-        >
-          <Card className="bg-card border-border h-full">
-            <CardHeader className="flex flex-row items-center justify-between pb-2">
-              <CardTitle className="text-lg">Incident Stream</CardTitle>
-              <Badge variant="outline" className="text-xs">
-                <span className={`h-1.5 w-1.5 rounded-full mr-1.5 ${hasAgents ? "bg-amber-500 animate-pulse" : "bg-muted-foreground"}`} />
-                {hasAgents ? "Monitoring" : "Idle"}
-              </Badge>
-            </CardHeader>
-            <CardContent>
-              <LiveIncidentStream />
-            </CardContent>
-          </Card>
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, delay: 0.2 }}>
+          <StatsCard />
         </motion.div>
       </div>
-
-      {/* Agent Event Log — live fault/heal stream from backend */}
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5, delay: 0.8 }}
-      >
-        <AgentEventLog entries={logEntries} connected={backendConnected} />
-      </motion.div>
     </div>
   );
 };

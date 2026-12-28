@@ -3,7 +3,8 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Outlet } from "react-router-dom";
-import { useAuth, RedirectToSignIn } from "@clerk/clerk-react";
+import { AuthProvider, useAuth } from "@/hooks/useAuth";
+import { LoginForm } from "@/components/console/LoginForm";
 import { useScrollToTop } from "@/hooks/useScrollToTop";
 import Index from "./pages/Index";
 import NotFound from "./pages/NotFound";
@@ -59,17 +60,10 @@ import ContactSupport from "./pages/docs/ContactSupport";
 
 const queryClient = new QueryClient();
 
-// Protects routes — redirects to Clerk sign-in if not authenticated
+// Console routes run on the backend JWT — unauthenticated users get the login form
 const ProtectedRoute = () => {
-  const { isSignedIn, isLoaded } = useAuth();
-  if (!isLoaded) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="h-8 w-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
-  if (!isSignedIn) return <RedirectToSignIn />;
+  const { isAuthenticated } = useAuth();
+  if (!isAuthenticated) return <LoginForm />;
   return <Outlet />;
 };
 
@@ -120,7 +114,7 @@ const AppContent = () => {
         <Route path="/research/tree-of-thoughts" element={<TreeOfThoughts />} />
         <Route path="/research/reflexion" element={<Reflexion />} />
         <Route path="/research/critic" element={<Critic />} />
-        {/* Console Routes — protected by Clerk */}
+        {/* Console Routes — protected by backend JWT */}
         <Route element={<ProtectedRoute />}>
         <Route path="/console" element={<ConsoleLayout />}>
           <Route index element={<Dashboard />} />
@@ -141,13 +135,15 @@ const AppContent = () => {
 
 const App = () => (
   <QueryClientProvider client={queryClient}>
-    <TooltipProvider>
-      <Toaster />
-      <Sonner position="top-right" richColors />
-      <BrowserRouter>
-        <AppContent />
-      </BrowserRouter>
-    </TooltipProvider>
+    <AuthProvider>
+      <TooltipProvider>
+        <Toaster />
+        <Sonner position="top-right" richColors />
+        <BrowserRouter>
+          <AppContent />
+        </BrowserRouter>
+      </TooltipProvider>
+    </AuthProvider>
   </QueryClientProvider>
 );
 

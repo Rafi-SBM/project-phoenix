@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { Link, useLocation, Outlet, useNavigate } from "react-router-dom";
-import { useUser, useClerk, UserButton } from "@clerk/clerk-react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   LayoutDashboard, 
@@ -18,6 +17,7 @@ import {
 } from "lucide-react";
 import { PhoenixLogo } from "@/components/landing/PhoenixLogo";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/hooks/useAuth";
 import { cn } from "@/lib/utils";
 import { ThemeToggle } from "./ThemeToggle";
 import { NotificationsPanel } from "./NotificationsPanel";
@@ -43,8 +43,7 @@ export const ConsoleLayout = () => {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
-  const { user } = useUser();
-  const { signOut } = useClerk();
+  const { logout } = useAuth();
 
   // Initialize keyboard shortcuts
   useKeyboardShortcuts(() => setCommandOpen(true));
@@ -59,7 +58,8 @@ export const ConsoleLayout = () => {
   }, []);
 
   const handleLogout = () => {
-    signOut(() => navigate("/"));
+    logout();
+    navigate("/");
   };
 
   return (
@@ -229,15 +229,16 @@ export const ConsoleLayout = () => {
             {/* Notifications */}
             <NotificationsPanel />
 
-            {/* Clerk UserButton — manages profile, sign out automatically */}
-            <UserButton
-              afterSignOutUrl="/"
-              appearance={{
-                elements: {
-                  avatarBox: "h-8 w-8",
-                },
-              }}
-            />
+            {/* Sign out of the backend session */}
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={handleLogout}
+              aria-label="Sign out"
+            >
+              <LogOut className="h-4 w-4" />
+            </Button>
           </div>
         </header>
 

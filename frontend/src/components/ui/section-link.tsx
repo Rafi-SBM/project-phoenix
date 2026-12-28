@@ -4,14 +4,16 @@ interface SectionLinkProps {
   href: string;
   children: React.ReactNode;
   className?: string;
+  onClick?: () => void;
 }
 
-export function SectionLink({ href, children, className }: SectionLinkProps) {
+export function SectionLink({ href, children, className, onClick }: SectionLinkProps) {
   const location = useLocation();
   const navigate = useNavigate();
 
   const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
+    onClick?.();
 
     const isHomePage = location.pathname === "/";
     const sectionId = href.split("#")[1];
