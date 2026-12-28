@@ -423,6 +423,11 @@ class PostgreSQLDatabase:
                 url TEXT NOT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
+
+            ALTER TABLE autonomous_system.healing_webhooks
+                ADD COLUMN IF NOT EXISTS min_severity TEXT DEFAULT 'info';
+            ALTER TABLE autonomous_system.healing_webhooks
+                ADD COLUMN IF NOT EXISTS failures JSONB DEFAULT '[]'::jsonb;
         ''')
         
         print(" Database migrations completed")
@@ -550,13 +555,15 @@ class PostgreSQLDatabase:
 
     # --- alert webhooks ---
 
-    def save_webhook(self, name: str, url: str) -> None:
+    def save_webhook(self, name: str, url: str, min_severity: str = "info",
+                     failures: List[str] = None) -> None:
         cursor = self.connection.cursor()
         cursor.execute('''
-            INSERT INTO autonomous_system.healing_webhooks (name, url)
-            VALUES (%s, %s)
-            ON CONFLICT (name) DO UPDATE SET url = EXCLUDED.url
-        ''', (name, url))
+            INSERT INTO autonomous_system.healing_webhooks (name, url, min_severity, failures)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (name) DO UPDATE SET url = EXCLUDED.url,
+                min_severity = EXCLUDED.min_severity, failures = EXCLUDED.failures
+        ''', (name, url, min_severity, json.dumps(failures or [])))
 
     def delete_webhook(self, name: str) -> bool:
         cursor = self.connection.cursor()
@@ -565,7 +572,8 @@ class PostgreSQLDatabase:
 
     def get_all_webhooks(self) -> List[Dict[str, Any]]:
         cursor = self.connection.cursor(cursor_factory=self.extras.RealDictCursor)
-        cursor.execute('SELECT name, url FROM autonomous_system.healing_webhooks ORDER BY created_at')
+        cursor.execute('SELECT name, url, min_severity, failures '
+                       'FROM autonomous_system.healing_webhooks ORDER BY created_at')
         return [dict(row) for row in cursor.fetchall()]
 
     def retrieve_memory(self, memory_id: str) -> Optional[Dict[str, Any]]:

@@ -1091,14 +1091,18 @@ async def healing_stats(token: str = Depends(require(PermissionLevel.READ))):
 class WebhookCreate(BaseModel):
     name: str
     url: str
+    min_severity: str = "info"            # low | info | warning | critical
+    failures: Optional[List[str]] = None  # only these failure kinds, empty = all
 
 
 @app.post("/healing/webhooks")
 async def add_webhook(payload: WebhookCreate, token: str = Depends(require(PermissionLevel.CREATE))):
-    """Register a webhook that gets POSTed every incident."""
+    """Register a webhook that gets POSTed matching incidents."""
     if not payload.url.startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="url must be http(s)")
-    app.state.alerts.add(payload.name, payload.url)
+    if payload.min_severity not in ("low", "info", "warning", "critical"):
+        raise HTTPException(status_code=400, detail="invalid min_severity")
+    app.state.alerts.add(payload.name, payload.url, payload.min_severity, payload.failures)
     return {"status": "registered", "name": payload.name}
 
 
