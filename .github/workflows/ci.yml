@@ -136,11 +136,38 @@ jobs:
           TOKEN=$(curl -s -X POST "http://localhost:8000/auth/login?username=admin&password=admin_password" \
             | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
           curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-            http://localhost:8000/healing/webhooks -d '{"name":"ci","url":"http://example.com/hook"}'
+            http://localhost:8000/healing/webhooks -d '{"name":"ci","url":"http://example.com/hook","min_severity":"warning"}'
           count=$(curl -fsS -H "Authorization: Bearer $TOKEN" http://localhost:8000/healing/webhooks \
             | python3 -c "import sys,json;print(json.load(sys.stdin)['count'])")
           echo "webhooks registered: $count"
           [ "$count" -ge 1 ] || { echo "webhook not registered"; exit 1; }
+
+      - name: Muted target is observed but not acted on
+        run: |
+          TOKEN=$(curl -s -X POST "http://localhost:8000/auth/login?username=admin&password=admin_password" \
+            | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8000/healing/targets/web/mute
+          docker stop phoenix-target
+          outcome=$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8000/healing/run \
+            | python3 -c "import sys,json;d=json.load(sys.stdin)['incidents'];print(d[0]['outcome'] if d else '')")
+          echo "muted run outcome: $outcome"
+          [ "$outcome" = "muted" ] || { echo "expected muted"; exit 1; }
+          status=$(docker inspect -f '{{.State.Status}}' phoenix-target)
+          [ "$status" = "exited" ] || { echo "muted target should not have been restarted"; exit 1; }
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8000/healing/targets/web/unmute
+          docker start phoenix-target
+
+      - name: Versioned rollback swaps the running image
+        run: |
+          TOKEN=$(curl -s -X POST "http://localhost:8000/auth/login?username=admin&password=admin_password" \
+            | python3 -c "import sys,json;print(json.load(sys.stdin)['token'])")
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8000/healing/run >/dev/null
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            http://localhost:8000/healing/targets/web/rollback -d '{"image":"nginx:1.25-alpine"}'
+          sleep 3
+          image=$(docker inspect -f '{{.Config.Image}}' phoenix-target)
+          echo "image after rollback: $image"
+          [ "$image" = "nginx:1.25-alpine" ] || { echo "rollback did not swap the image"; exit 1; }
 
       - name: Tear down
         if: always()
