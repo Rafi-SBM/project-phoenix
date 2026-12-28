@@ -108,7 +108,8 @@ import time
 from collections import deque, defaultdict
 
 _RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "300"))
-_RATE_EXEMPT = {"/health", "/status", "/docs", "/openapi.json", "/redoc"}
+_RATE_EXEMPT = {"/health", "/status", "/docs", "/openapi.json", "/redoc",
+                "/metrics/prometheus"}
 _REDIS_URL = os.getenv("REDIS_URL", "").strip()
 _hits = defaultdict(deque)
 _redis = None
@@ -1009,13 +1010,16 @@ class TargetCreate(BaseModel):
     latency_sigma: Optional[float] = None
     muted: bool = False
     depends_on: Optional[List[str]] = None
+    metric_query: Optional[str] = None
+    metric_threshold: Optional[float] = None
+    prometheus_url: Optional[str] = None
 
 
 @app.post("/healing/targets")
 async def add_healing_target(payload: TargetCreate, token: str = Depends(require(PermissionLevel.CREATE))):
     """Register a real target to monitor and heal."""
-    if not payload.url and not payload.container:
-        raise HTTPException(status_code=400, detail="Provide a url and/or a container")
+    if not payload.url and not payload.container and not payload.metric_query:
+        raise HTTPException(status_code=400, detail="Provide a url, container and/or metric_query")
     target = Target(
         name=payload.name, kind=payload.kind, url=payload.url, container=payload.container,
         timeout_seconds=payload.timeout_seconds, unhealthy_after=payload.unhealthy_after,
@@ -1023,6 +1027,8 @@ async def add_healing_target(payload: TargetCreate, token: str = Depends(require
         mem_threshold=payload.mem_threshold, driver=payload.driver,
         max_replicas=payload.max_replicas, latency_sigma=payload.latency_sigma,
         muted=payload.muted, depends_on=payload.depends_on,
+        metric_query=payload.metric_query, metric_threshold=payload.metric_threshold,
+        prometheus_url=payload.prometheus_url,
     )
     app.state.healing.add_target(target)
     return {"status": "registered", "target": target.to_dict()}
@@ -1109,8 +1115,23 @@ async def delete_webhook(name: str, token: str = Depends(require(PermissionLevel
     return {"status": "removed", "name": name}
 
 
+# set METRICS_PUBLIC=true to let a scraper read /metrics/prometheus without a token
+_METRICS_PUBLIC = os.getenv("METRICS_PUBLIC", "false").strip().lower() not in (
+    "0", "false", "no", "off", "",
+)
+
+
+async def _metrics_guard(authorization: str = Header(None)) -> str:
+    if _METRICS_PUBLIC or not AUTH_ENABLED:
+        return "scrape"
+    token = await get_token(authorization)
+    if not get_orchestrator().verify_user_permission(token, PermissionLevel.READ):
+        raise HTTPException(status_code=403, detail="Insufficient permissions")
+    return token
+
+
 @app.get("/metrics/prometheus")
-async def prometheus_metrics(token: str = Depends(require(PermissionLevel.READ))):
+async def prometheus_metrics(token: str = Depends(_metrics_guard)):
     """Healing loop state and policy in Prometheus text format."""
     return PlainTextResponse(render_prometheus(app.state.healing))
 
