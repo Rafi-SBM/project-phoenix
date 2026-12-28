@@ -28,6 +28,11 @@ def render_prometheus(engine) -> str:
         lines.append(f'phoenix_target_up{{target="{name}"}} {up}')
         lines.append(f'phoenix_target_restarts{{target="{name}"}} {t.restarts}')
 
+    muted = sum(1 for t in engine.targets.values() if getattr(t, "muted", False))
+    lines.append("# HELP phoenix_targets_muted Targets currently muted.")
+    lines.append("# TYPE phoenix_targets_muted gauge")
+    lines.append(f"phoenix_targets_muted {muted}")
+
     incidents = engine.get_incidents(10000)
     lines.append("# HELP phoenix_incidents_total Incidents recorded.")
     lines.append("# TYPE phoenix_incidents_total counter")
@@ -57,5 +62,12 @@ def render_prometheus(engine) -> str:
         lines.append(f"phoenix_policy_attempts{{{labels}}} {attempts}")
         lines.append(f"phoenix_policy_successes{{{labels}}} {successes}")
         lines.append(f"phoenix_policy_success_rate{{{labels}}} {rate:.4f}")
+
+    mttr = engine.mttr_avg() if hasattr(engine, "mttr_avg") else {}
+    if mttr:
+        lines.append("# HELP phoenix_mttr_ms Mean time to recovery per failure, milliseconds.")
+        lines.append("# TYPE phoenix_mttr_ms gauge")
+        for failure, ms in sorted(mttr.items()):
+            lines.append(f'phoenix_mttr_ms{{failure="{_escape(failure)}"}} {ms}')
 
     return "\n".join(lines) + "\n"
