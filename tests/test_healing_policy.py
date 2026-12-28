@@ -80,6 +80,52 @@ def test_success_rate_math():
     assert e.success_rate("down", "scale") is None
 
 
+def test_latency_anomaly_needs_warmup_then_flags_spike():
+    e = _engine()
+    t = Target("api", "http", url="http://x", latency_sigma=3)
+    # warmup: steady ~100ms, no flag while the window is small
+    for _ in range(8):
+        slow, _ = e._latency_anomaly(t, 100.0 + (hash(_) % 3))
+        assert slow is False
+    slow, why = e._latency_anomaly(t, 5000.0)
+    assert slow is True
+    assert "baseline" in why
+
+
+def test_latency_anomaly_off_without_sigma():
+    e = _engine()
+    t = Target("api", "http", url="http://x")
+    for _ in range(20):
+        slow, _ = e._latency_anomaly(t, 100.0)
+        assert slow is False
+
+
+def test_blocking_dependency_defers_action():
+    e = _engine()
+    db = Target("db", "container", container="db")
+    db.last_status = "unhealthy"
+    web = Target("web", "container", container="web", depends_on=["db"])
+    e.targets["db"] = db
+    e.targets["web"] = web
+    assert e._blocking_dependency(web) == "db"
+    db.last_status = "healthy"
+    assert e._blocking_dependency(web) is None
+
+
+def test_mttr_average():
+    e = _engine()
+    e._record_mttr("down", 1000)
+    e._record_mttr("down", 3000)
+    assert e.mttr_avg()["down"] == 2000
+
+
+def test_muted_and_depends_on_survive_roundtrip():
+    t = Target("web", "container", container="c", muted=True, depends_on=["db"])
+    back = Target.from_dict(t.to_dict())
+    assert back.muted is True
+    assert back.depends_on == ["db"]
+
+
 def test_prometheus_exposition_shape():
     e = _engine()
     t = _container_target()
