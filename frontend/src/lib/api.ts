@@ -24,6 +24,13 @@ export interface Target {
   last_detail: string | null;
   last_checked: string | null;
   restarts: number;
+  cpu_threshold?: number;
+  mem_threshold?: number;
+  latency_sigma?: number;
+  driver?: string;
+  max_replicas?: number;
+  muted?: boolean;
+  depends_on?: string[];
 }
 
 export interface NewTarget {
@@ -34,6 +41,13 @@ export interface NewTarget {
   timeout_seconds?: number;
   unhealthy_after?: number;
   max_restarts?: number;
+  cpu_threshold?: number;
+  mem_threshold?: number;
+  latency_sigma?: number;
+  driver?: string;
+  max_replicas?: number;
+  muted?: boolean;
+  depends_on?: string[];
 }
 
 export interface Incident {
@@ -45,6 +59,7 @@ export interface Incident {
   outcome: string;
   result_detail: string;
   timestamp: string;
+  recovery_time_ms?: number | null;
 }
 
 export interface StatEntry {
@@ -53,6 +68,11 @@ export interface StatEntry {
 }
 
 export type StatsMap = Record<string, StatEntry>;
+
+export interface Webhook {
+  name: string;
+  url: string;
+}
 
 export interface TokenResponse {
   access_token: string;
@@ -164,7 +184,42 @@ export function getIncidents(limit = 100) {
 }
 
 export function getStats() {
-  return authFetch<{ stats: StatsMap }>("/healing/stats");
+  return authFetch<{ stats: StatsMap; mttr_ms: Record<string, number> }>("/healing/stats");
+}
+
+export function muteTarget(name: string) {
+  return authFetch<{ status: string; name: string }>(
+    `/healing/targets/${encodeURIComponent(name)}/mute`,
+    { method: "POST" }
+  );
+}
+
+export function unmuteTarget(name: string) {
+  return authFetch<{ status: string; name: string }>(
+    `/healing/targets/${encodeURIComponent(name)}/unmute`,
+    { method: "POST" }
+  );
+}
+
+// ─────────────────────────────────────────────
+//  Webhooks
+// ─────────────────────────────────────────────
+export function getWebhooks() {
+  return authFetch<{ webhooks: Webhook[]; count: number }>("/healing/webhooks");
+}
+
+export function addWebhook(hook: Webhook) {
+  return authFetch<{ status: string; name: string }>("/healing/webhooks", {
+    method: "POST",
+    body: JSON.stringify(hook),
+  });
+}
+
+export function deleteWebhook(name: string) {
+  return authFetch<{ status: string; name: string }>(
+    `/healing/webhooks/${encodeURIComponent(name)}`,
+    { method: "DELETE" }
+  );
 }
 
 export function getHealth() {
