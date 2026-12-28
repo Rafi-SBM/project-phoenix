@@ -147,6 +147,30 @@ def test_metric_breach_prefers_scale():
     assert e.decide(t, "metric_breach") == "scale"
 
 
+def test_note_image_dedupes_and_caps_history():
+    t = Target("web", "container", container="c")
+    t.note_image("nginx:1.25")
+    t.note_image("nginx:1.25")      # same, ignored
+    t.note_image("nginx:1.26")
+    assert t.image_history == ["nginx:1.25", "nginx:1.26"]
+    assert t.last_good_image == "nginx:1.26"
+    for i in range(15):
+        t.note_image(f"nginx:img{i}")
+    assert len(t.image_history) == 10   # capped
+
+
+@pytest.mark.asyncio
+async def test_rollback_needs_prior_image():
+    e = _engine()
+    t = Target("web", "container", container="c")
+    t.note_image("nginx:1.26")        # only one image known
+    e.targets["web"] = t
+    result = await e.rollback_to("web")
+    assert "error" in result
+    missing = await e.rollback_to("nope")
+    assert "error" in missing
+
+
 def test_prometheus_exposition_shape():
     e = _engine()
     t = _container_target()
