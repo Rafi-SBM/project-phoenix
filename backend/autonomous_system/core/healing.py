@@ -1,30 +1,49 @@
 """Self-healing engine.
 
-Monitors real targets (an HTTP endpoint or a Docker container), detects real
-failures from their actual state, and recovers them by actually restarting the
-backing container through the Docker API. Every outcome is recorded and feeds a
-running success rate per failure/action, which the decider uses. Nothing here
-is simulated.
+Watches real targets (an HTTP endpoint or a container/workload), detects real
+failures from their actual state and resource use, and recovers them with a real
+action chosen from what has actually worked before. Every outcome feeds a
+per-failure policy that is kept in Postgres. Nothing here is simulated — the
+recovery actions touch live infrastructure through a driver.
 """
 import asyncio
 import logging
+import os
 import time
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import aiohttp
+
+from autonomous_system.core.drivers import DriverUnavailable, get_driver
 
 logger = logging.getLogger("self_healing")
 
 
+# candidate actions per failure kind, best-first as a starting guess.
+# the policy reorders these by what actually works over time.
+CANDIDATES: Dict[str, List[str]] = {
+    "down": ["restart_container", "recreate", "rollback"],
+    "missing": ["recreate", "rollback"],
+    "unreachable": ["restart_container", "recreate"],
+    "timeout": ["restart_container", "recreate"],
+    "unhealthy": ["restart_container", "recreate"],
+    "high_cpu": ["scale", "restart_container"],
+    "high_memory": ["scale", "restart_container"],
+}
+_DEFAULT_CANDIDATES = ["restart_container", "recreate"]
+
+
 class Target:
-    """Something to watch. Either an HTTP endpoint or a Docker container
-    (or both: probe the URL, restart the container when it goes bad)."""
+    """Something to watch. An HTTP endpoint, a container, or both: probe the URL
+    and act on the container when it goes bad."""
 
     def __init__(self, name: str, kind: str, url: str = None, container: str = None,
                  timeout_seconds: float = 5.0, unhealthy_after: int = 1,
-                 max_restarts: int = 3):
+                 max_restarts: int = 3, cpu_threshold: float = None,
+                 mem_threshold: float = None, driver: str = "docker",
+                 max_replicas: int = 3):
         self.name = name
         self.kind = kind                      # "http" | "container"
         self.url = url
@@ -32,12 +51,17 @@ class Target:
         self.timeout_seconds = timeout_seconds
         self.unhealthy_after = unhealthy_after
         self.max_restarts = max_restarts
+        self.cpu_threshold = cpu_threshold    # percent, None to ignore
+        self.mem_threshold = mem_threshold    # percent, None to ignore
+        self.driver = driver
+        self.max_replicas = max_replicas
         # runtime state
         self.consecutive_failures = 0
         self.restarts = 0
         self.last_status = "unknown"
         self.last_detail = ""
         self.last_checked: Optional[str] = None
+        self.last_good_image: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -48,20 +72,31 @@ class Target:
             "timeout_seconds": self.timeout_seconds,
             "unhealthy_after": self.unhealthy_after,
             "max_restarts": self.max_restarts,
+            "cpu_threshold": self.cpu_threshold,
+            "mem_threshold": self.mem_threshold,
+            "driver": self.driver,
+            "max_replicas": self.max_replicas,
             "last_status": self.last_status,
             "last_detail": self.last_detail,
             "last_checked": self.last_checked,
+            "last_good_image": self.last_good_image,
             "restarts": self.restarts,
         }
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]) -> "Target":
-        return cls(
+        t = cls(
             name=d["name"], kind=d["kind"], url=d.get("url"), container=d.get("container"),
             timeout_seconds=d.get("timeout_seconds", 5.0),
             unhealthy_after=d.get("unhealthy_after", 1),
             max_restarts=d.get("max_restarts", 3),
+            cpu_threshold=d.get("cpu_threshold"),
+            mem_threshold=d.get("mem_threshold"),
+            driver=d.get("driver", "docker"),
+            max_replicas=d.get("max_replicas", 3),
         )
+        t.last_good_image = d.get("last_good_image")
+        return t
 
 
 class SelfHealingEngine:
@@ -70,18 +105,26 @@ class SelfHealingEngine:
         self.incidents: List[Dict[str, Any]] = []
         self.db = db_manager
         self.interval = interval_seconds
-        self._docker = None
         self._task: Optional[asyncio.Task] = None
         self._running = False
-        # learning: "<failure>|<action>" -> {"attempts": n, "successes": n}
+        self.epsilon = float(os.getenv("HEALING_EPSILON", "0.2"))
+        # policy: "<failure>|<action>" -> {"attempts": n, "successes": n}
         self.stats: Dict[str, Dict[str, int]] = {}
+        self.actions: Dict[str, Callable] = {
+            "restart_container": _action_restart,
+            "recreate": _action_recreate,
+            "rollback": _action_rollback,
+            "scale": _action_scale,
+            "quarantine": _action_quarantine,
+        }
+        self._alert_hook: Optional[Callable] = None
 
-    # ---- docker handle (lazy; the socket is mounted into the container) ----
-    def _docker_client(self):
-        if self._docker is None:
-            import docker
-            self._docker = docker.from_env()
-        return self._docker
+    def set_alert_hook(self, hook: Callable) -> None:
+        """Called with each incident dict after it's recorded."""
+        self._alert_hook = hook
+
+    def driver_for(self, t: Target):
+        return get_driver(t.driver)
 
     # ---- target registry ----
     def add_target(self, target: Target) -> None:
@@ -111,11 +154,26 @@ class SelfHealingEngine:
         except Exception as e:
             logger.warning(f"could not load targets: {e}")
 
+    def load_policy(self) -> None:
+        if not self.db:
+            return
+        try:
+            for key, data in (self.db.get_all_policy() or {}).items():
+                self.stats[key] = data
+        except Exception as e:
+            logger.warning(f"could not load policy: {e}")
+
     # ---- probes: real signals ----
     async def probe(self, t: Target) -> Tuple[bool, str, str]:
         """Return (healthy, failure_kind, detail). failure_kind is '' when healthy."""
         if t.url:
-            return await self._probe_http(t)
+            healthy, failure, detail = await self._probe_http(t)
+            if not healthy:
+                return healthy, failure, detail
+            # url is fine; still check container load if we're watching one
+            if t.container and (t.cpu_threshold or t.mem_threshold):
+                return self._check_thresholds(t, detail)
+            return True, "", detail
         if t.container:
             return self._probe_container(t)
         return False, "misconfigured", "target has neither url nor container"
@@ -137,37 +195,33 @@ class SelfHealingEngine:
 
     def _probe_container(self, t: Target) -> Tuple[bool, str, str]:
         try:
-            c = self._docker_client().containers.get(t.container)
-            status = c.status
-            health = (c.attrs.get("State", {}).get("Health") or {}).get("Status")
-            if status == "running" and health in (None, "healthy"):
-                return True, "", f"status={status} health={health}"
-            kind = "down" if status != "running" else "unhealthy"
-            return False, kind, f"status={status} health={health}"
-        except Exception as e:
-            return False, "missing", f"inspect failed: {e}"
+            info = self.driver_for(t).inspect(t.container)
+        except DriverUnavailable as e:
+            return False, "driver_unavailable", str(e)
+        if not info.get("exists"):
+            return False, "missing", info.get("detail", "not found")
+        status = info.get("status")
+        health = info.get("health")
+        if status != "running":
+            return False, "down", f"status={status} health={health}"
+        if health not in (None, "healthy"):
+            return False, "unhealthy", f"status={status} health={health}"
+        if info.get("image"):
+            t.last_good_image = info["image"]
+        if t.cpu_threshold or t.mem_threshold:
+            return self._check_thresholds(t, f"status={status} health={health}")
+        return True, "", f"status={status} health={health}"
 
-    # ---- recovery: real action ----
-    def _restart_container(self, name: str) -> Tuple[bool, str]:
-        try:
-            c = self._docker_client().containers.get(name)
-            c.restart(timeout=10)
-            return True, "container restarted"
-        except Exception as e:
-            return False, f"restart failed: {e}"
-
-    def _container_running(self, name: str) -> bool:
-        try:
-            return self._docker_client().containers.get(name).status == "running"
-        except Exception:
-            return False
-
-    def _stop_container(self, name: str) -> Tuple[bool, str]:
-        try:
-            self._docker_client().containers.get(name).stop(timeout=10)
-            return True, "container quarantined (stopped)"
-        except Exception as e:
-            return False, f"stop failed: {e}"
+    def _check_thresholds(self, t: Target, base_detail: str) -> Tuple[bool, str, str]:
+        s = self.driver_for(t).stats(t.container)
+        cpu = s.get("cpu_percent")
+        mem = s.get("mem_percent")
+        tail = f" cpu={cpu}% mem={mem}%"
+        if t.cpu_threshold and cpu is not None and cpu >= t.cpu_threshold:
+            return False, "high_cpu", base_detail + tail
+        if t.mem_threshold and mem is not None and mem >= t.mem_threshold:
+            return False, "high_memory", base_detail + tail
+        return True, "", base_detail + tail
 
     # ---- learning ----
     def _record_outcome(self, failure: str, action: str, success: bool) -> None:
@@ -176,6 +230,11 @@ class SelfHealingEngine:
         s["attempts"] += 1
         if success:
             s["successes"] += 1
+        if self.db:
+            try:
+                self.db.save_policy(key, s)
+            except Exception as e:
+                logger.warning(f"policy not persisted: {e}")
 
     def success_rate(self, failure: str, action: str) -> Optional[float]:
         s = self.stats.get(f"{failure}|{action}")
@@ -183,14 +242,41 @@ class SelfHealingEngine:
             return None
         return s["successes"] / s["attempts"]
 
-    # ---- decision ----
+    # ---- decision: epsilon-greedy over actions that fit the failure ----
+    def _candidates(self, t: Target, failure: str) -> List[str]:
+        if failure.startswith("http_"):
+            base = list(_DEFAULT_CANDIDATES)
+        else:
+            base = list(CANDIDATES.get(failure, _DEFAULT_CANDIDATES))
+        out = []
+        for a in base:
+            if a in ("recreate", "rollback", "scale") and not (t.last_good_image):
+                # these need an image to redeploy from; skip until we've seen one
+                if a != "scale":
+                    continue
+                if not t.last_good_image:
+                    continue
+            out.append(a)
+        return out or ["restart_container"]
+
     def decide(self, t: Target, failure: str) -> str:
         if not t.container:
             return "none"
         if t.restarts >= t.max_restarts:
             # restarts aren't fixing it; stop flapping and quarantine
             return "quarantine"
-        return "restart_container"
+        candidates = self._candidates(t, failure)
+        import random
+        if random.random() < self.epsilon:
+            return random.choice(candidates)
+        # exploit: highest known success rate, unknown treated optimistically
+        best, best_score = candidates[0], -1.0
+        for a in candidates:
+            rate = self.success_rate(failure, a)
+            score = 1.0 if rate is None else rate
+            if score > best_score:
+                best, best_score = a, score
+        return best
 
     # ---- one monitoring cycle ----
     async def run_cycle(self) -> List[Dict[str, Any]]:
@@ -220,24 +306,24 @@ class SelfHealingEngine:
         return new_incidents
 
     async def _act(self, t: Target, action: str, failure: str) -> Tuple[str, str]:
-        if action == "restart_container":
+        fn = self.actions.get(action)
+        if fn is None or not t.container:
+            return "no_action", "no action to run"
+        if action in ("restart_container", "recreate", "rollback"):
             t.restarts += 1
-            ok, result_detail = self._restart_container(t.container)
-            # a restart counts as recovery once the container is running again.
-            # (its healthcheck may still read 'starting' for a few seconds.)
-            await asyncio.sleep(2)
-            recovered = ok and self._container_running(t.container)
-            self._record_outcome(failure, action, recovered)
-            if recovered:
+        try:
+            recovered, result_detail = await fn(self, t, failure)
+        except DriverUnavailable as e:
+            self._record_outcome(failure, action, False)
+            return "driver_unavailable", str(e)
+        self._record_outcome(failure, action, recovered)
+        if recovered:
+            if action != "quarantine":
                 t.consecutive_failures = 0
                 t.restarts = 0
-                return "recovered", result_detail
-            return "restart_failed", result_detail
-        if action == "quarantine":
-            ok, result_detail = self._stop_container(t.container)
-            self._record_outcome(failure, action, ok)
-            return ("quarantined" if ok else "quarantine_failed"), result_detail
-        return "no_action", "no container to act on"
+            outcome = "quarantined" if action == "quarantine" else "recovered"
+            return outcome, result_detail
+        return f"{action}_failed", result_detail
 
     def _record_incident(self, t, failure, detail, action, outcome, result_detail) -> Dict[str, Any]:
         incident = {
@@ -259,6 +345,11 @@ class SelfHealingEngine:
                 self.db.save_incident(incident["id"], incident)
             except Exception as e:
                 logger.warning(f"incident not persisted: {e}")
+        if self._alert_hook:
+            try:
+                self._alert_hook(incident)
+            except Exception as e:
+                logger.warning(f"alert hook failed: {e}")
         return incident
 
     def get_incidents(self, limit: int = 100) -> List[Dict[str, Any]]:
@@ -276,6 +367,7 @@ class SelfHealingEngine:
         if self._running:
             return
         self.load_targets()
+        self.load_policy()
         self._running = True
         self._task = asyncio.create_task(self._loop())
         logger.info(f"self-healing loop started (every {self.interval}s)")
@@ -293,3 +385,65 @@ class SelfHealingEngine:
         if self._task:
             self._task.cancel()
             self._task = None
+
+
+# ---- recovery actions: each one really touches infrastructure ----
+# signature: async (engine, target, failure) -> (recovered: bool, detail: str)
+
+async def _settle(driver, ref: str, tries: int = 4, gap: float = 1.5) -> bool:
+    for _ in range(tries):
+        await asyncio.sleep(gap)
+        if driver.is_running(ref):
+            return True
+    return False
+
+
+async def _action_restart(engine, t: Target, failure: str) -> Tuple[bool, str]:
+    driver = engine.driver_for(t)
+    ok, detail = driver.restart(t.container)
+    if not ok:
+        return False, detail
+    return await _settle(driver, t.container), detail
+
+
+async def _action_recreate(engine, t: Target, failure: str) -> Tuple[bool, str]:
+    driver = engine.driver_for(t)
+    ok, detail = driver.recreate(t.container, image=t.last_good_image)
+    if not ok:
+        return False, detail
+    return await _settle(driver, t.container), detail
+
+
+async def _action_rollback(engine, t: Target, failure: str) -> Tuple[bool, str]:
+    driver = engine.driver_for(t)
+    if not t.last_good_image:
+        return False, "no known-good image to roll back to"
+    ok, detail = driver.recreate(t.container, image=t.last_good_image)
+    if not ok:
+        return False, detail
+    return await _settle(driver, t.container), f"rolled back to {t.last_good_image}"
+
+
+async def _action_scale(engine, t: Target, failure: str) -> Tuple[bool, str]:
+    driver = engine.driver_for(t)
+    image = t.last_good_image
+    if not image:
+        info = driver.inspect(t.container)
+        image = info.get("image")
+    if not image:
+        return False, "no image to scale from"
+    current = driver.list_replicas(t.container)
+    if len(current) >= max(0, t.max_replicas - 1):
+        return False, f"already at replica cap ({t.max_replicas})"
+    index = len(current) + 1
+    ok, detail = driver.scale(t.container, image, index)
+    if not ok:
+        return False, detail
+    replica = f"{t.container}-replica-{index}"
+    return await _settle(driver, replica), detail
+
+
+async def _action_quarantine(engine, t: Target, failure: str) -> Tuple[bool, str]:
+    driver = engine.driver_for(t)
+    ok, detail = driver.stop(t.container)
+    return ok, detail

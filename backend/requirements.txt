@@ -23,3 +23,6 @@ requests==2.34.2
 
 # Docker API — the self-healing engine restarts real containers through this
 docker==7.1.0
+
+# Shared rate-limit counter across replicas (optional; falls back to in-process)
+redis==5.2.1

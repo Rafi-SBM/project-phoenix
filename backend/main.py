@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from typing import List, Dict, Optional
 from fastapi import FastAPI, Depends, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 import uvicorn
 
@@ -22,6 +22,8 @@ from autonomous_system.core import (
 )
 from autonomous_system.core.auth import UserRole
 from autonomous_system.core.healing import SelfHealingEngine, Target
+from autonomous_system.core.alerting import AlertManager
+from autonomous_system.core.observability import render_prometheus
 from autonomous_system.core.llm_system_integration import (
     initialize_llm_integration, get_llm_integrator,
     initialize_all_llm, shutdown_all_llm
@@ -57,7 +59,11 @@ async def lifespan(app: FastAPI):
     # start the self-healing loop against real targets
     interval = int(os.getenv("HEALING_INTERVAL_SECONDS", "15"))
     engine = SelfHealingEngine(db_manager=orchestrator.db_manager, interval_seconds=interval)
+    alerts = AlertManager(db_manager=orchestrator.db_manager)
+    alerts.load()
+    engine.set_alert_hook(alerts.dispatch)
     app.state.healing = engine
+    app.state.alerts = alerts
     if os.getenv("HEALING_ENABLED", "true").strip().lower() not in ("0", "false", "no", "off"):
         await engine.start()
 
@@ -95,14 +101,58 @@ app.add_middleware(
 
 
 # --- Rate limiting ---
-# simple per-IP sliding window. good enough for one process; a shared store
-# would be needed across replicas. set RATE_LIMIT_PER_MINUTE=0 to turn off.
+# per-IP, RATE_LIMIT_PER_MINUTE requests a minute (0 turns it off). with
+# REDIS_URL set the counter lives in Redis so the limit holds across replicas;
+# without it, an in-process window is used (fine for a single process).
 import time
 from collections import deque, defaultdict
 
 _RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "300"))
 _RATE_EXEMPT = {"/health", "/status", "/docs", "/openapi.json", "/redoc"}
+_REDIS_URL = os.getenv("REDIS_URL", "").strip()
 _hits = defaultdict(deque)
+_redis = None
+_redis_down = False
+
+
+def _get_redis():
+    global _redis, _redis_down
+    if _redis is None and not _redis_down:
+        try:
+            import redis.asyncio as redis_asyncio
+            _redis = redis_asyncio.from_url(_REDIS_URL, decode_responses=True)
+        except Exception as e:
+            _redis_down = True
+            logger.warning(f"redis rate-limit unavailable, using in-process: {e}")
+    return _redis
+
+
+async def _over_limit_redis(client_ip: str) -> bool:
+    r = _get_redis()
+    if r is None:
+        return _over_limit_local(client_ip)
+    try:
+        bucket = int(time.time() // 60)
+        key = f"ratelimit:{client_ip}:{bucket}"
+        count = await r.incr(key)
+        if count == 1:
+            await r.expire(key, 60)
+        return count > _RATE_LIMIT
+    except Exception as e:
+        # redis blipped; don't lock everyone out, fall back
+        logger.warning(f"redis rate-limit error, falling back: {e}")
+        return _over_limit_local(client_ip)
+
+
+def _over_limit_local(client_ip: str) -> bool:
+    now = time.time()
+    hits = _hits[client_ip]
+    while hits and hits[0] < now - 60:
+        hits.popleft()
+    if len(hits) >= _RATE_LIMIT:
+        return True
+    hits.append(now)
+    return False
 
 
 @app.middleware("http")
@@ -110,13 +160,9 @@ async def rate_limit(request, call_next):
     if _RATE_LIMIT <= 0 or request.url.path in _RATE_EXEMPT:
         return await call_next(request)
     client_ip = request.client.host if request.client else "unknown"
-    now = time.time()
-    hits = _hits[client_ip]
-    while hits and hits[0] < now - 60:
-        hits.popleft()
-    if len(hits) >= _RATE_LIMIT:
+    over = await _over_limit_redis(client_ip) if _REDIS_URL else _over_limit_local(client_ip)
+    if over:
         return JSONResponse(status_code=429, content={"error": "Rate limit exceeded"})
-    hits.append(now)
     return await call_next(request)
 
 
@@ -956,6 +1002,10 @@ class TargetCreate(BaseModel):
     timeout_seconds: float = 5.0
     unhealthy_after: int = 1
     max_restarts: int = 3
+    cpu_threshold: Optional[float] = None
+    mem_threshold: Optional[float] = None
+    driver: str = "docker"
+    max_replicas: int = 3
 
 
 @app.post("/healing/targets")
@@ -966,7 +1016,9 @@ async def add_healing_target(payload: TargetCreate, token: str = Depends(require
     target = Target(
         name=payload.name, kind=payload.kind, url=payload.url, container=payload.container,
         timeout_seconds=payload.timeout_seconds, unhealthy_after=payload.unhealthy_after,
-        max_restarts=payload.max_restarts,
+        max_restarts=payload.max_restarts, cpu_threshold=payload.cpu_threshold,
+        mem_threshold=payload.mem_threshold, driver=payload.driver,
+        max_replicas=payload.max_replicas,
     )
     app.state.healing.add_target(target)
     return {"status": "registered", "target": target.to_dict()}
@@ -1002,6 +1054,39 @@ async def list_healing_incidents(limit: int = 100, token: str = Depends(require(
 async def healing_stats(token: str = Depends(require(PermissionLevel.READ))):
     """Recovery success rates learned from real outcomes."""
     return {"stats": app.state.healing.stats}
+
+
+class WebhookCreate(BaseModel):
+    name: str
+    url: str
+
+
+@app.post("/healing/webhooks")
+async def add_webhook(payload: WebhookCreate, token: str = Depends(require(PermissionLevel.CREATE))):
+    """Register a webhook that gets POSTed every incident."""
+    if not payload.url.startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="url must be http(s)")
+    app.state.alerts.add(payload.name, payload.url)
+    return {"status": "registered", "name": payload.name}
+
+
+@app.get("/healing/webhooks")
+async def list_webhooks(token: str = Depends(require(PermissionLevel.READ))):
+    hooks = app.state.alerts.list()
+    return {"webhooks": hooks, "count": len(hooks)}
+
+
+@app.delete("/healing/webhooks/{name}")
+async def delete_webhook(name: str, token: str = Depends(require(PermissionLevel.DELETE))):
+    if not app.state.alerts.remove(name):
+        raise HTTPException(status_code=404, detail=f"Webhook {name} not found")
+    return {"status": "removed", "name": name}
+
+
+@app.get("/metrics/prometheus")
+async def prometheus_metrics(token: str = Depends(require(PermissionLevel.READ))):
+    """Healing loop state and policy in Prometheus text format."""
+    return PlainTextResponse(render_prometheus(app.state.healing))
 
 
 # --- Error Handlers ---

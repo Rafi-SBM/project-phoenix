@@ -411,6 +411,18 @@ class PostgreSQLDatabase:
                 data JSONB NOT NULL,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
+
+            CREATE TABLE IF NOT EXISTS autonomous_system.healing_policy (
+                key TEXT PRIMARY KEY,
+                data JSONB NOT NULL,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS autonomous_system.healing_webhooks (
+                name TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
         ''')
         
         print(" Database migrations completed")
@@ -520,6 +532,41 @@ class PostgreSQLDatabase:
             (limit,),
         )
         return [row["data"] for row in cursor.fetchall()]
+
+    # --- learned recovery policy ---
+
+    def save_policy(self, key: str, data: Dict[str, Any]) -> None:
+        cursor = self.connection.cursor()
+        cursor.execute('''
+            INSERT INTO autonomous_system.healing_policy (key, data, updated_at)
+            VALUES (%s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data, updated_at = CURRENT_TIMESTAMP
+        ''', (key, json.dumps(data)))
+
+    def get_all_policy(self) -> Dict[str, Any]:
+        cursor = self.connection.cursor()
+        cursor.execute('SELECT key, data FROM autonomous_system.healing_policy')
+        return {row[0]: row[1] for row in cursor.fetchall()}
+
+    # --- alert webhooks ---
+
+    def save_webhook(self, name: str, url: str) -> None:
+        cursor = self.connection.cursor()
+        cursor.execute('''
+            INSERT INTO autonomous_system.healing_webhooks (name, url)
+            VALUES (%s, %s)
+            ON CONFLICT (name) DO UPDATE SET url = EXCLUDED.url
+        ''', (name, url))
+
+    def delete_webhook(self, name: str) -> bool:
+        cursor = self.connection.cursor()
+        cursor.execute('DELETE FROM autonomous_system.healing_webhooks WHERE name = %s', (name,))
+        return cursor.rowcount > 0
+
+    def get_all_webhooks(self) -> List[Dict[str, Any]]:
+        cursor = self.connection.cursor(cursor_factory=self.extras.RealDictCursor)
+        cursor.execute('SELECT name, url FROM autonomous_system.healing_webhooks ORDER BY created_at')
+        return [dict(row) for row in cursor.fetchall()]
 
     def retrieve_memory(self, memory_id: str) -> Optional[Dict[str, Any]]:
         """Retrieve memory entry"""
