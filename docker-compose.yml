@@ -1,5 +1,4 @@
-# Phoenix stack: FastAPI backend + Postgres.
-# dropped mongo/redis/pgadmin/prometheus from the old file, nothing used them.
+# Phoenix stack: FastAPI backend + Postgres + Redis, with a demo target to heal.
 
 services:
   postgres:
@@ -29,10 +28,14 @@ services:
       # LLM calls Ollama on the host; fine if it's not running
       OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      # shared rate-limit counter; drop this to fall back to in-process limiting
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
     ports:
       - "8000:8000"
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -43,6 +46,16 @@ services:
     # DOCKER_GID is the socket's group id (991 on colima; `stat -c %g` to find it).
     group_add:
       - "${DOCKER_GID:-991}"
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
   # a real container for the self-healing engine to watch and restart
   target:
