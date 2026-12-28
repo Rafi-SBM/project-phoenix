@@ -17,17 +17,27 @@ from outcomes, paired with a React dashboard for observing and driving it.
 The engine watches registered targets and recovers them on its own:
 
 1. **Monitor** — probes each target's real state: an HTTP endpoint (status +
-   latency) and/or a Docker container (running state + healthcheck).
-2. **Detect** — flags real failures: `down`, `unhealthy`, `timeout`, `http_5xx`.
-3. **Recover** — actually restarts the backing container via the Docker API, then
-   re-checks it. Repeated failures escalate to quarantine (stop) instead of
-   flapping.
-4. **Learn** — records every incident and tracks a success rate per
-   `failure|action`, exposed at `/healing/stats`.
+   latency) and/or a container (running state, healthcheck, and live CPU/memory
+   off `docker stats`).
+2. **Detect** — flags real failures: `down`, `unhealthy`, `timeout`, `http_5xx`,
+   `missing`, plus `high_cpu`/`high_memory` when a target sets a threshold.
+3. **Recover** — runs a real action chosen from what has worked before: restart,
+   recreate (rebuild from the known-good image), rollback, scale (run a replica),
+   or quarantine when a target keeps flapping. Every action touches live
+   infrastructure through a driver (Docker by default; a Kubernetes driver is
+   there for clusters). The result is re-checked before the incident is closed.
+4. **Learn** — records every incident and keeps an epsilon-greedy policy of the
+   success rate per `failure|action`, persisted in Postgres and exposed at
+   `/healing/stats`.
 
-A background loop runs every `HEALING_INTERVAL_SECONDS` (default 15). Endpoints:
-`POST /healing/targets`, `GET /healing/targets`, `DELETE /healing/targets/{name}`,
-`POST /healing/run` (one cycle now), `GET /healing/incidents`, `GET /healing/stats`.
+A background loop runs every `HEALING_INTERVAL_SECONDS` (default 15). Incidents
+fan out to any registered webhook (Slack-shaped payload), and the loop's state
+and policy are scrapeable at `/metrics/prometheus`. Endpoints:
+`POST/GET /healing/targets`, `DELETE /healing/targets/{name}`,
+`POST /healing/run` (one cycle now), `GET /healing/incidents`, `GET /healing/stats`,
+`POST/GET /healing/webhooks`, `DELETE /healing/webhooks/{name}`,
+`GET /metrics/prometheus`. A target can carry `cpu_threshold`, `mem_threshold`,
+`driver` and `max_replicas`.
 
 ```bash
 # register the demo container, kill it, watch the system bring it back
@@ -150,23 +160,21 @@ every push.
 
 Known gaps, stated plainly so they can be prioritised:
 
-- **Self-healing scope is deliberately small.** It's real (monitors live
-  targets, restarts real containers, learns from outcomes), but the action space
-  is currently restart/quarantine on Docker containers plus HTTP health probing.
-  Richer recovery (scaling, config rollback, k8s, cloud signals) and the heavier
-  RL/meta-learning modules in the codebase aren't wired into the live loop yet.
+- **Kubernetes driver is unexercised.** The Docker driver is the real, tested
+  path. The Kubernetes driver is real code against the official client but only
+  activates where a cluster actually resolves; it hasn't been run against a live
+  cluster here, so treat it as untested.
 - **Agent state isn't fully persisted.** Agents, memories, corrections and token
   revocations now survive a restart (they're written to Postgres and reloaded on
   startup), but an agent comes back `idle` — its in-flight runtime state isn't
   restored.
-- **Single-process rate limiting.** The limiter is per-IP in process memory; a
-  shared store (Redis) would be needed to enforce limits across replicas.
-- **Frontend auth is separate.** The dashboard uses Clerk while the backend uses
-  its own JWT; they aren't wired together yet.
+- **Metric detection reads one source.** Thresholds use container CPU/memory from
+  `docker stats`; it doesn't yet pull external/cloud telemetry (Prometheus
+  queries, cloud-provider metrics) to drive detection.
 - **Test depth varies.** The API flows (auth, agent lifecycle, memory CRUD,
-  corrections, user management, rate limiting) have real functional tests, and
-  the unit suite is large, but coverage of the core self-healing decision logic
-  is still thin.
+  corrections, user management, rate limiting) and the healing decision logic
+  (policy, candidate filtering, metrics exposition) have real tests; some of the
+  older subsystems still lean on the large parametrized unit suite.
 
 ## License
 
