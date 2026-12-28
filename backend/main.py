@@ -1068,6 +1068,30 @@ async def unmute_target(name: str, token: str = Depends(require(PermissionLevel.
     return {"status": "unmuted", "name": name}
 
 
+@app.get("/healing/targets/{name}/images")
+async def list_target_images(name: str, token: str = Depends(require(PermissionLevel.READ))):
+    """Image history seen for a target, oldest first."""
+    t = app.state.healing.targets.get(name)
+    if not t:
+        raise HTTPException(status_code=404, detail=f"Target {name} not found")
+    return {"name": name, "images": t.image_history, "current": t.last_good_image}
+
+
+class RollbackRequest(BaseModel):
+    image: Optional[str] = None
+
+
+@app.post("/healing/targets/{name}/rollback")
+async def rollback_target(name: str, payload: RollbackRequest = None,
+                          token: str = Depends(require(PermissionLevel.EXECUTE))):
+    """Redeploy a target from a chosen image (default: one version back)."""
+    image = payload.image if payload else None
+    result = await app.state.healing.rollback_to(name, image)
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
+
 @app.post("/healing/run")
 async def run_healing_cycle(token: str = Depends(require(PermissionLevel.EXECUTE))):
     """Run one monitor/detect/recover cycle now and return any incidents."""

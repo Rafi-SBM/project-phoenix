@@ -75,8 +75,18 @@ class Target:
         self.last_detail = ""
         self.last_checked: Optional[str] = None
         self.last_good_image: Optional[str] = None
+        self.image_history: List[str] = []
         self.unhealthy_since: Optional[float] = None
         self.latencies = deque(maxlen=50)
+
+    def note_image(self, image: str) -> None:
+        """Remember an image seen while healthy; keep a short, de-duped history."""
+        if not image:
+            return
+        self.last_good_image = image
+        if not self.image_history or self.image_history[-1] != image:
+            self.image_history.append(image)
+            self.image_history = self.image_history[-10:]
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -101,6 +111,7 @@ class Target:
             "last_detail": self.last_detail,
             "last_checked": self.last_checked,
             "last_good_image": self.last_good_image,
+            "image_history": self.image_history,
             "restarts": self.restarts,
         }
 
@@ -123,6 +134,7 @@ class Target:
             prometheus_url=d.get("prometheus_url"),
         )
         t.last_good_image = d.get("last_good_image")
+        t.image_history = d.get("image_history") or []
         return t
 
 
@@ -269,7 +281,7 @@ class SelfHealingEngine:
         if health not in (None, "healthy"):
             return False, "unhealthy", f"status={status} health={health}"
         if info.get("image"):
-            t.last_good_image = info["image"]
+            t.note_image(info["image"])
         if t.cpu_threshold or t.mem_threshold:
             return self._check_thresholds(t, f"status={status} health={health}")
         return True, "", f"status={status} health={health}"
@@ -466,6 +478,25 @@ class SelfHealingEngine:
             except Exception as e:
                 logger.warning(f"alert hook failed: {e}")
         return incident
+
+    async def rollback_to(self, name: str, image: Optional[str] = None) -> Dict[str, Any]:
+        """Redeploy a target's container from a specific image. Defaults to the
+        previous image in its history (one step back)."""
+        t = self.targets.get(name)
+        if t is None or not t.container:
+            return {"error": "target not found or not a container"}
+        if image is None:
+            if len(t.image_history) < 2:
+                return {"error": "no prior image in history"}
+            image = t.image_history[-2]
+        driver = self.driver_for(t)
+        ok, detail = driver.recreate(t.container, image=image)
+        recovered = ok and await _settle(driver, t.container)
+        outcome = "recovered" if recovered else "rollback_failed"
+        self._record_outcome("manual_rollback", "rollback", recovered)
+        incident = self._record_incident(t, "manual_rollback", f"rollback to {image}",
+                                          "rollback", outcome, detail)
+        return {"image": image, "outcome": outcome, "incident": incident}
 
     def get_incidents(self, limit: int = 100) -> List[Dict[str, Any]]:
         if self.db:
