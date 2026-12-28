@@ -34,6 +34,7 @@ CANDIDATES: Dict[str, List[str]] = {
     "high_cpu": ["scale", "restart_container"],
     "high_memory": ["scale", "restart_container"],
     "slow": ["scale", "restart_container"],
+    "metric_breach": ["scale", "restart_container"],
 }
 _DEFAULT_CANDIDATES = ["restart_container", "recreate"]
 
@@ -47,7 +48,9 @@ class Target:
                  max_restarts: int = 3, cpu_threshold: float = None,
                  mem_threshold: float = None, driver: str = "docker",
                  max_replicas: int = 3, latency_sigma: float = None,
-                 muted: bool = False, depends_on: List[str] = None):
+                 muted: bool = False, depends_on: List[str] = None,
+                 metric_query: str = None, metric_threshold: float = None,
+                 prometheus_url: str = None):
         self.name = name
         self.kind = kind                      # "http" | "container"
         self.url = url
@@ -62,6 +65,9 @@ class Target:
         self.latency_sigma = latency_sigma    # flag a slow response past mean + N*std
         self.muted = muted                    # observe but don't act
         self.depends_on = depends_on or []    # don't act while these are unhealthy
+        self.metric_query = metric_query      # PromQL to evaluate against a scraper
+        self.metric_threshold = metric_threshold
+        self.prometheus_url = prometheus_url
         # runtime state
         self.consecutive_failures = 0
         self.restarts = 0
@@ -88,6 +94,9 @@ class Target:
             "latency_sigma": self.latency_sigma,
             "muted": self.muted,
             "depends_on": self.depends_on,
+            "metric_query": self.metric_query,
+            "metric_threshold": self.metric_threshold,
+            "prometheus_url": self.prometheus_url,
             "last_status": self.last_status,
             "last_detail": self.last_detail,
             "last_checked": self.last_checked,
@@ -109,6 +118,9 @@ class Target:
             latency_sigma=d.get("latency_sigma"),
             muted=d.get("muted", False),
             depends_on=d.get("depends_on") or [],
+            metric_query=d.get("metric_query"),
+            metric_threshold=d.get("metric_threshold"),
+            prometheus_url=d.get("prometheus_url"),
         )
         t.last_good_image = d.get("last_good_image")
         return t
@@ -185,15 +197,45 @@ class SelfHealingEngine:
         """Return (healthy, failure_kind, detail). failure_kind is '' when healthy."""
         if t.url:
             healthy, failure, detail = await self._probe_http(t)
+        elif t.container:
+            healthy, failure, detail = self._probe_container(t)
+        elif t.metric_query:
+            healthy, failure, detail = True, "", "metric-only target"
+        else:
+            return False, "misconfigured", "target has no url, container or metric_query"
+
+        if not healthy:
+            return healthy, failure, detail
+        # an http target can also watch a container's load
+        if t.url and t.container and (t.cpu_threshold or t.mem_threshold):
+            healthy, failure, detail = self._check_thresholds(t, detail)
             if not healthy:
                 return healthy, failure, detail
-            # url is fine; still check container load if we're watching one
-            if t.container and (t.cpu_threshold or t.mem_threshold):
-                return self._check_thresholds(t, detail)
-            return True, "", detail
-        if t.container:
-            return self._probe_container(t)
-        return False, "misconfigured", "target has neither url nor container"
+        # external telemetry gate
+        if t.metric_query:
+            return await self._probe_metric(t, detail)
+        return True, "", detail
+
+    async def _probe_metric(self, t: Target, base_detail: str) -> Tuple[bool, str, str]:
+        url = t.prometheus_url or os.getenv("PROMETHEUS_URL", "")
+        if not url:
+            return True, "", f"{base_detail} (no prometheus_url)"
+        endpoint = url.rstrip("/") + "/api/v1/query"
+        try:
+            timeout = aiohttp.ClientTimeout(total=t.timeout_seconds)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(endpoint, params={"query": t.metric_query}) as resp:
+                    data = await resp.json()
+        except Exception as e:
+            # a scraper hiccup shouldn't trigger a false recovery
+            return True, "", f"{base_detail} (metric query failed: {e})"
+        value = _promql_scalar(data)
+        if value is None:
+            return True, "", f"{base_detail} ({t.metric_query}: no data)"
+        tail = f"{t.metric_query}={value}"
+        if t.metric_threshold is not None and value >= t.metric_threshold:
+            return False, "metric_breach", f"{base_detail} {tail} >= {t.metric_threshold}"
+        return True, "", f"{base_detail} {tail}"
 
     async def _probe_http(self, t: Target) -> Tuple[bool, str, str]:
         try:
@@ -519,3 +561,21 @@ async def _action_quarantine(engine, t: Target, failure: str) -> Tuple[bool, str
     driver = engine.driver_for(t)
     ok, detail = driver.stop(t.container)
     return ok, detail
+
+
+def _promql_scalar(data: Dict[str, Any]) -> Optional[float]:
+    """Pull a single number out of a Prometheus /api/v1/query response."""
+    if not isinstance(data, dict) or data.get("status") != "success":
+        return None
+    result = data.get("data", {}).get("result")
+    rtype = data.get("data", {}).get("resultType")
+    try:
+        if rtype == "scalar" and result:
+            return float(result[1])
+        if rtype in ("vector", "matrix") and result:
+            first = result[0]
+            value = first.get("value") or (first.get("values") or [None])[-1]
+            return float(value[1]) if value else None
+    except (ValueError, TypeError, KeyError, IndexError):
+        return None
+    return None
