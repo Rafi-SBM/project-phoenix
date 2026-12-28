@@ -60,10 +60,11 @@ drive and watch the healing loop — targets, incidents, stats — live.
 ## Round 4 — delivered
 - Alert routing: per-webhook severity floor and failure filter, with a dedupe
   window so a flapping target doesn't spam.
+- Image history per target and versioned rollback to any recorded image.
 
 ## Next
-- Image history per target for rollback to an arbitrary prior version.
 - Cloud-provider metric sources beyond a Prometheus scraper.
+- Console controls for rollback and alert-routing filters.
 
 ## Verification
 Each slice is checked against the running stack on Colima before it lands:

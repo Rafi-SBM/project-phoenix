@@ -44,6 +44,8 @@ repeats of the same incident are suppressed within a dedupe window. The loop's
 state, policy and MTTR are scrapeable at `/metrics/prometheus`. Endpoints:
 `POST/GET /healing/targets`, `DELETE /healing/targets/{name}`,
 `POST /healing/targets/{name}/mute` and `/unmute`,
+`GET /healing/targets/{name}/images` and `POST /healing/targets/{name}/rollback`
+(redeploy from a chosen image, default one version back),
 `POST /healing/run` (one cycle now), `GET /healing/incidents`, `GET /healing/stats`,
 `POST/GET /healing/webhooks`, `DELETE /healing/webhooks/{name}`,
 `GET /metrics/prometheus`. A target can carry `cpu_threshold`, `mem_threshold`,
