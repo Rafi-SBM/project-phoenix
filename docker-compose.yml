@@ -30,6 +30,10 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       # shared rate-limit counter; drop this to fall back to in-process limiting
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      # let the bundled Prometheus scrape /metrics/prometheus without a token
+      METRICS_PUBLIC: ${METRICS_PUBLIC:-false}
+      # default scraper for targets that detect on a PromQL query
+      PROMETHEUS_URL: ${PROMETHEUS_URL:-http://prometheus:9090}
     ports:
       - "8000:8000"
     depends_on:
@@ -68,6 +72,33 @@ services:
       interval: 10s
       timeout: 3s
       retries: 2
+
+  # optional observability stack: `docker compose --profile observability up -d`
+  # (run with METRICS_PUBLIC=true so Prometheus can scrape the backend)
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    profiles: ["observability"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - backend
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    profiles: ["observability"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
 
 volumes:
   postgres_data:
