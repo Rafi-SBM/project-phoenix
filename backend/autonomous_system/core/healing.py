@@ -9,8 +9,10 @@ recovery actions touch live infrastructure through a driver.
 import asyncio
 import logging
 import os
+import statistics
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -31,6 +33,7 @@ CANDIDATES: Dict[str, List[str]] = {
     "unhealthy": ["restart_container", "recreate"],
     "high_cpu": ["scale", "restart_container"],
     "high_memory": ["scale", "restart_container"],
+    "slow": ["scale", "restart_container"],
 }
 _DEFAULT_CANDIDATES = ["restart_container", "recreate"]
 
@@ -43,7 +46,8 @@ class Target:
                  timeout_seconds: float = 5.0, unhealthy_after: int = 1,
                  max_restarts: int = 3, cpu_threshold: float = None,
                  mem_threshold: float = None, driver: str = "docker",
-                 max_replicas: int = 3):
+                 max_replicas: int = 3, latency_sigma: float = None,
+                 muted: bool = False, depends_on: List[str] = None):
         self.name = name
         self.kind = kind                      # "http" | "container"
         self.url = url
@@ -55,6 +59,9 @@ class Target:
         self.mem_threshold = mem_threshold    # percent, None to ignore
         self.driver = driver
         self.max_replicas = max_replicas
+        self.latency_sigma = latency_sigma    # flag a slow response past mean + N*std
+        self.muted = muted                    # observe but don't act
+        self.depends_on = depends_on or []    # don't act while these are unhealthy
         # runtime state
         self.consecutive_failures = 0
         self.restarts = 0
@@ -62,6 +69,8 @@ class Target:
         self.last_detail = ""
         self.last_checked: Optional[str] = None
         self.last_good_image: Optional[str] = None
+        self.unhealthy_since: Optional[float] = None
+        self.latencies = deque(maxlen=50)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -76,6 +85,9 @@ class Target:
             "mem_threshold": self.mem_threshold,
             "driver": self.driver,
             "max_replicas": self.max_replicas,
+            "latency_sigma": self.latency_sigma,
+            "muted": self.muted,
+            "depends_on": self.depends_on,
             "last_status": self.last_status,
             "last_detail": self.last_detail,
             "last_checked": self.last_checked,
@@ -94,6 +106,9 @@ class Target:
             mem_threshold=d.get("mem_threshold"),
             driver=d.get("driver", "docker"),
             max_replicas=d.get("max_replicas", 3),
+            latency_sigma=d.get("latency_sigma"),
+            muted=d.get("muted", False),
+            depends_on=d.get("depends_on") or [],
         )
         t.last_good_image = d.get("last_good_image")
         return t
@@ -110,6 +125,8 @@ class SelfHealingEngine:
         self.epsilon = float(os.getenv("HEALING_EPSILON", "0.2"))
         # policy: "<failure>|<action>" -> {"attempts": n, "successes": n}
         self.stats: Dict[str, Dict[str, int]] = {}
+        # mean time to recovery per failure: failure -> {"count": n, "total_ms": n}
+        self.mttr: Dict[str, Dict[str, float]] = {}
         self.actions: Dict[str, Callable] = {
             "restart_container": _action_restart,
             "recreate": _action_recreate,
@@ -186,6 +203,9 @@ class SelfHealingEngine:
                 async with session.get(t.url) as resp:
                     ms = (time.monotonic() - start) * 1000
                     if 200 <= resp.status < 400:
+                        slow, why = self._latency_anomaly(t, ms)
+                        if slow:
+                            return False, "slow", f"HTTP {resp.status} in {ms:.0f}ms ({why})"
                         return True, "", f"HTTP {resp.status} in {ms:.0f}ms"
                     return False, f"http_{resp.status}", f"HTTP {resp.status} in {ms:.0f}ms"
         except asyncio.TimeoutError:
@@ -211,6 +231,21 @@ class SelfHealingEngine:
         if t.cpu_threshold or t.mem_threshold:
             return self._check_thresholds(t, f"status={status} health={health}")
         return True, "", f"status={status} health={health}"
+
+    def _latency_anomaly(self, t: Target, ms: float) -> Tuple[bool, str]:
+        """Flag a response that's slow against the target's own rolling baseline."""
+        window = list(t.latencies)
+        t.latencies.append(ms)
+        if not t.latency_sigma or len(window) < 8:
+            return False, ""
+        mean = statistics.fmean(window)
+        std = statistics.pstdev(window)
+        if std <= 0:
+            return False, ""
+        ceiling = mean + t.latency_sigma * std
+        if ms > ceiling:
+            return True, f"{ms:.0f}ms > {ceiling:.0f}ms baseline"
+        return False, ""
 
     def _check_thresholds(self, t: Target, base_detail: str) -> Tuple[bool, str, str]:
         s = self.driver_for(t).stats(t.container)
@@ -241,6 +276,14 @@ class SelfHealingEngine:
         if not s or s["attempts"] == 0:
             return None
         return s["successes"] / s["attempts"]
+
+    def _record_mttr(self, failure: str, ms: float) -> None:
+        m = self.mttr.setdefault(failure, {"count": 0, "total_ms": 0.0})
+        m["count"] += 1
+        m["total_ms"] += ms
+
+    def mttr_avg(self) -> Dict[str, float]:
+        return {f: round(m["total_ms"] / m["count"]) for f, m in self.mttr.items() if m["count"]}
 
     # ---- decision: epsilon-greedy over actions that fit the failure ----
     def _candidates(self, t: Target, failure: str) -> List[str]:
@@ -290,12 +333,27 @@ class SelfHealingEngine:
                     logger.info(f"target '{t.name}' healthy again")
                 t.consecutive_failures = 0
                 t.restarts = 0
+                t.unhealthy_since = None
                 t.last_status = "healthy"
                 continue
 
             t.consecutive_failures += 1
-            t.last_status = "unhealthy"
+            t.last_status = "muted" if t.muted else "unhealthy"
+            if t.unhealthy_since is None:
+                t.unhealthy_since = time.time()
             if t.consecutive_failures < t.unhealthy_after:
+                continue
+
+            if t.muted:
+                new_incidents.append(
+                    self._record_incident(t, failure, detail, "none", "muted", "target is muted"))
+                continue
+
+            blocker = self._blocking_dependency(t)
+            if blocker:
+                new_incidents.append(
+                    self._record_incident(t, failure, detail, "none", "deferred",
+                                          f"waiting on dependency '{blocker}'"))
                 continue
 
             action = self.decide(t, failure)
@@ -304,6 +362,14 @@ class SelfHealingEngine:
                 self._record_incident(t, failure, detail, action, outcome, result_detail)
             )
         return new_incidents
+
+    def _blocking_dependency(self, t: Target) -> Optional[str]:
+        """Name of a dependency that's currently unhealthy, if any — heal it first."""
+        for dep in t.depends_on:
+            d = self.targets.get(dep)
+            if d is not None and d.last_status not in ("healthy", "unknown"):
+                return dep
+        return None
 
     async def _act(self, t: Target, action: str, failure: str) -> Tuple[str, str]:
         fn = self.actions.get(action)
@@ -326,6 +392,11 @@ class SelfHealingEngine:
         return f"{action}_failed", result_detail
 
     def _record_incident(self, t, failure, detail, action, outcome, result_detail) -> Dict[str, Any]:
+        recovery_ms = None
+        if outcome == "recovered" and t.unhealthy_since:
+            recovery_ms = round((time.time() - t.unhealthy_since) * 1000)
+            self._record_mttr(failure, recovery_ms)
+            t.unhealthy_since = None
         incident = {
             "id": str(uuid.uuid4()),
             "target": t.name,
@@ -334,6 +405,7 @@ class SelfHealingEngine:
             "action": action,
             "outcome": outcome,
             "result_detail": result_detail,
+            "recovery_time_ms": recovery_ms,
             "timestamp": datetime.now().isoformat(),
         }
         self.incidents.append(incident)
