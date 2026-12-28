@@ -129,10 +129,15 @@ class DockerDriver(ContainerDriver):
                                   else cfg.get("Config", {}).get("Image"))
             ports = _port_bindings(cfg)
             env = cfg.get("Config", {}).get("Env", [])
+            run_kwargs = dict(name=ref, detach=True, ports=ports, environment=env)
+            healthcheck = _healthcheck(cfg)
+            if healthcheck:
+                run_kwargs["healthcheck"] = healthcheck
+            restart = _restart_policy(cfg)
+            if restart:
+                run_kwargs["restart_policy"] = restart
             old.remove(force=True)
-            client.containers.run(
-                use_image, name=ref, detach=True, ports=ports, environment=env,
-            )
+            client.containers.run(use_image, **run_kwargs)
             return True, f"recreated from {use_image}"
         except Exception as e:
             return False, f"recreate failed: {e}"
@@ -274,6 +279,27 @@ def _mem_percent(raw: Dict[str, Any]) -> float:
     except (KeyError, TypeError, ZeroDivisionError):
         pass
     return 0.0
+
+
+def _healthcheck(cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    hc = (cfg.get("Config", {}) or {}).get("Healthcheck") or {}
+    test = hc.get("Test")
+    if not test or test == ["NONE"]:
+        return None
+    out = {"test": test}
+    for src, dst in (("Interval", "interval"), ("Timeout", "timeout"),
+                     ("Retries", "retries"), ("StartPeriod", "start_period")):
+        if hc.get(src):
+            out[dst] = hc[src]
+    return out
+
+
+def _restart_policy(cfg: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    rp = (cfg.get("HostConfig", {}) or {}).get("RestartPolicy") or {}
+    name = rp.get("Name")
+    if not name or name == "no":
+        return None
+    return {"Name": name, "MaximumRetryCount": rp.get("MaximumRetryCount", 0)}
 
 
 def _port_bindings(cfg: Dict[str, Any]) -> Dict[str, Any]:
