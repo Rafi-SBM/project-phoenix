@@ -51,11 +51,16 @@ drive and watch the healing loop — targets, incidents, stats — live.
 - Maintenance windows: mute a target to watch it without acting.
 - Dependency-aware healing: heal a dependency first, defer the dependent.
 
+## Round 3 — delivered
+- External telemetry as a detection source: a target detects on a PromQL query.
+- Shipped observability stack: Prometheus scrape + provisioned Grafana dashboard.
+- Scrape-friendly metrics endpoint (`METRICS_PUBLIC`).
+- Console panels for webhooks, policy and MTTR, with per-target mute.
+
 ## Next
-- External telemetry as a detection source (PromQL query against a scraper).
-- Shipped observability stack (Prometheus + Grafana provisioning).
 - Image history per target for rollback to an arbitrary prior version.
-- Console views for webhooks, policy and MTTR.
+- Cloud-provider metric sources beyond a Prometheus scraper.
+- Codify alert routing (per-severity webhooks, dedupe windows).
 
 ## Verification
 Each slice is checked against the running stack on Colima before it lands:

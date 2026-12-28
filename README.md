@@ -20,8 +20,9 @@ The engine watches registered targets and recovers them on its own:
    latency) and/or a container (running state, healthcheck, and live CPU/memory
    off `docker stats`).
 2. **Detect** — flags real failures: `down`, `unhealthy`, `timeout`, `http_5xx`,
-   `missing`, `high_cpu`/`high_memory` when a target sets a threshold, and `slow`
-   when a response exceeds the target's own rolling latency baseline.
+   `missing`, `high_cpu`/`high_memory` when a target sets a threshold, `slow`
+   when a response exceeds the target's own rolling latency baseline, and
+   `metric_breach` when a target's PromQL query crosses its threshold.
 3. **Recover** — runs a real action chosen from what has worked before: restart,
    recreate (rebuild from the known-good image), rollback, scale (run a replica),
    or quarantine when a target keeps flapping. Every action touches live
@@ -44,7 +45,14 @@ policy and MTTR are scrapeable at `/metrics/prometheus`. Endpoints:
 `POST /healing/run` (one cycle now), `GET /healing/incidents`, `GET /healing/stats`,
 `POST/GET /healing/webhooks`, `DELETE /healing/webhooks/{name}`,
 `GET /metrics/prometheus`. A target can carry `cpu_threshold`, `mem_threshold`,
-`latency_sigma`, `driver`, `max_replicas`, `muted` and `depends_on`.
+`latency_sigma`, `metric_query`/`metric_threshold`, `driver`, `max_replicas`,
+`muted` and `depends_on`.
+
+A bundled Prometheus + Grafana stack (scrape config and a provisioned dashboard
+live under `observability/`) comes up with
+`METRICS_PUBLIC=true docker compose --profile observability up -d` — Prometheus
+on `:9090`, Grafana on `:3000`. Targets that detect on a PromQL query read from
+this Prometheus by default.
 
 ```bash
 # register the demo container, kill it, watch the system bring it back
@@ -175,9 +183,9 @@ Known gaps, stated plainly so they can be prioritised:
   revocations now survive a restart (they're written to Postgres and reloaded on
   startup), but an agent comes back `idle` — its in-flight runtime state isn't
   restored.
-- **Metric detection reads one source.** Thresholds use container CPU/memory from
-  `docker stats`; it doesn't yet pull external/cloud telemetry (Prometheus
-  queries, cloud-provider metrics) to drive detection.
+- **Metric detection covers Docker stats and Prometheus.** Thresholds read
+  container CPU/memory from `docker stats`, and a target can detect on a PromQL
+  query against a Prometheus scraper; cloud-provider metric APIs aren't wired in.
 - **Test depth varies.** The API flows (auth, agent lifecycle, memory CRUD,
   corrections, user management, rate limiting) and the healing decision logic
   (policy, candidate filtering, metrics exposition) have real tests; some of the
